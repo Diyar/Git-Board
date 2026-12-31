@@ -151,3 +151,7 @@ TypeScript in strict mode, compiled by `tsc` to `out`.
 - `src/main/ai`: providers, commit messages, conflict fixes and key storage
 - `src/main/api.ts`: every action the window can ask for
 - `src/renderer`: the window, one module per panel
+
+## License
+
+[MIT](LICENSE)

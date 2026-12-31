@@ -24,13 +24,15 @@
     "typescript": "^7.1.2"
   },
   "author": "Git Board",
+  "license": "MIT",
   "build": {
     "appId": "local.git-board",
     "files": [
       "out/src/**/*.js",
       "src/renderer/*.{html,css}",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "LICENSE"
     ],
     "directories": {
       "output": "dist"
