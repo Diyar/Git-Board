@@ -1,6 +1,6 @@
 {
   "extends": "../tsconfig.base.json",
-  "compilerOptions": { "rootDir": "..", "outDir": "../out", "lib": ["es2024", "dom", "dom.iterable"], "types": ["node"] },
+  "compilerOptions": { "rootDir": "..", "outDir": "../out", "lib": ["es2024", "dom", "dom.iterable"], "types": ["node"], "rewriteRelativeImportExtensions": true },
   "include": ["*.ts", "../scripts/*.mts"],
   "references": [{ "path": "../src/shared" }, { "path": "../src/main" }, { "path": "../src/renderer" }]
 }

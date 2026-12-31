@@ -1,7 +1,8 @@
 import { h, button, os, asError, openDialog, toast, type Child } from './ui.js';
 import { store, api, report, loadConfig, refreshAll } from './store.js';
 import { aiPage } from './ai.js';
-import type { ApiArgs, ApiName, ApiValue, Prefs } from '../shared/types.js';
+import { updateText, watchUpdate } from './update.js';
+import type { ApiArgs, ApiName, ApiValue, Prefs, UpdateState } from '../shared/types.js';
 
 /** Puts the saved look on the page. Light and dark come from the main process, which also recolours the window frame. */
 export const applyPrefs = () => {
@@ -17,7 +18,7 @@ const choice = <K extends keyof Prefs>(label: string, key: K, options: [value: P
   h('div', { class: swatch ? 'swatches' : 'segments' }, options.map(([value, name]) => h('label', { 'data-swatch': swatch && `${key}-${value}` },
     h('input', { type: 'radio', name: key, checked: store.config.prefs[key] === value, onchange: () => save({ [key]: value } as Partial<Prefs>) }), h('span', {}, name)))));
 
-const toggle = (key: 'tray' | 'startup', title: string, text: string) => h('label', { class: 'switch' }, h('span', {}, h('b', {}, title), h('small', {}, text)),
+const toggle = (key: 'tray' | 'startup' | 'updates', title: string, text: string) => h('label', { class: 'switch' }, h('span', {}, h('b', {}, title), h('small', {}, text)),
   h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs[key], onchange: (e) => save({ [key]: e.target.checked }) }));
 
 const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) => Child[]> = {
@@ -56,7 +57,18 @@ const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) 
   About: () => {
     const facts = h('dl', {}, h('dt', {}, 'Loading'));
     api('getInfo').then((i) => facts.replaceChildren(...[['Git Board', i.version], ['Git', i.git], ['Settings file', i.settingsFile]].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, v)])), (e) => { facts.textContent = asError(e).message; });
-    return [facts, h('div', {}, button('Open settings folder', () => report(api('openSettingsFolder'))))];
+    const found = h('p', { class: 'soft', role: 'status' });
+    const look = button('Check for updates', async () => {
+      look.disabled = true;
+      const state = await report(api('checkUpdate')); // where updates install themselves, this includes the download
+      look.disabled = false;
+      show(state);
+    });
+    const show = (state?: UpdateState) => { found.textContent = state ? updateText(state) : ''; look.hidden = state?.status === 'off'; };
+    watchUpdate(show);
+    api('getUpdate').then(show, () => {});
+    return [facts, found, h('div', {}, look, ' ', button('Open settings folder', () => report(api('openSettingsFolder')))),
+      toggle('updates', os === 'mac' ? 'Tell me about new versions' : 'Update automatically', os === 'mac' ? 'Looks for a new version now and then. You download and install it yourself.' : 'Downloads new versions in the background. They are installed when you restart Git Board.')];
   },
 };
 

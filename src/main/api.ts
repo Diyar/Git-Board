@@ -16,6 +16,7 @@ import { finished, deleteBranches } from './git/cleanup';
 import { myWork } from './git/my-work';
 import { pullRequestUrl } from './pull-request';
 import { discover } from './discover';
+import { noUpdates, RELEASES, type Updates } from './update';
 import { PROVIDERS } from './ai/providers';
 import * as assist from './ai/assist';
 import type { Config } from './config';
@@ -35,7 +36,7 @@ export interface Dialogs {
   copyText(text: string): void;
   notify(title: string, body: string): void;
 }
-interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore }
+interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates }
 
 const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
@@ -44,7 +45,7 @@ const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
  * Every action the window may ask for, by name. Returns `call(name, args)`, which never throws:
  * it answers { ok, value } or { ok: false, error }. A value with `confirm` means nothing was done yet.
  */
-const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys }: Parts) => {
+const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates }: Parts) => {
   const target = (id: string): Target => { const r = config.repo(id); return { path: r.path, remote: r.remote }; };
   const busyRepos = new Set<string>();
   const act = <T>(id: string, action: (repo: Target) => Promise<T>) => enqueue(config.repo(id).path, async () => {
@@ -143,6 +144,13 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     setPrefs: ({ prefs }) => { config.setPrefs(prefs); onPrefs(config.data.prefs); },
     getInfo: async () => ({ version, git: (await git('.', ['--version'], { quiet: true })).stdout.replace('git version', '').trim(), settingsFile: config.file }),
     openSettingsFolder: () => dialogs.openFolder(path.dirname(config.file)),
+    getUpdate: () => updates.state,
+    checkUpdate: () => updates.check(),
+    installUpdate: () => {
+      if (busyRepos.size) fail('BUSY', 'Git Board is still working in a repo. Try again when it is done.');
+      updates.install();
+    },
+    openReleases: () => dialogs.openLink(RELEASES),
     pickAndDiscover: async () => {
       const folder = await dialogs.pickFolder('Choose a repo, or a folder that contains repos');
       return folder ? { folder, found: await discover(folder) } : null;

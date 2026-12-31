@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { connect } from './devtools.mts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const { values: options } = parseArgs({ options: { shots: { type: 'string' }, app: { type: 'string' } } });
@@ -210,51 +211,18 @@ if (!options.shots) {
   process.exit(0);
 }
 
-/** Talks to the window the way developer tools do. */
-const connect = async () => {
-  const file = path.join(env.GIT_BOARD_DATA!, 'DevToolsActivePort');
-  for (let tries = 0; tries < 300; tries++) {
-    try {
-      const port = fs.readFileSync(file, 'utf8').split('\n')[0];
-      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
-      const page = targets.find((t) => t.type === 'page');
-      if (page) { const socket = new WebSocket(page.webSocketDebuggerUrl); await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; }); return socket; }
-    } catch { /* still starting */ }
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error('The window did not open within a minute.');
-};
 const shots = path.resolve(options.shots);
 fs.mkdirSync(shots, { recursive: true });
 let failure: unknown;
 try {
-  const socket = await connect();
-  let last = 0;
-  const waiting = new Map<number, (message: { result?: any; error?: { message: string } }) => void>();
-  socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); waiting.get(m.id)?.(m); waiting.delete(m.id); };
-  const send = async (method: string, params = {}) => {
-    const id = ++last;
-    const m = await new Promise<{ result?: any; error?: { message: string } }>((resolve) => { waiting.set(id, resolve); socket.send(JSON.stringify({ id, method, params })); });
-    if (m.error) throw new Error(`${method}: ${m.error.message}`);
-    return m.result;
-  };
-  const page = async (code: string) => {
-    const { result, exceptionDetails } = await send('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-    return result.value;
-  };
-  const until = async (code: string) => {
-    for (let tries = 0; tries < 300; tries++) { if (await page(code)) return; await new Promise((r) => setTimeout(r, 100)); }
-    throw new Error(`Waited 30 seconds for ${code}`);
-  };
+  const { send, page, until, picture } = await connect(env.GIT_BOARD_DATA!);
   const click = async (selector: string) => { await until(`!!document.querySelector(${JSON.stringify(selector)})`); await page(`document.querySelector(${JSON.stringify(selector)}).click()`); };
   const inRepo = (repo: string, key: string) => `[data-repo="${repo}"] [data-key="${key}"]`;
   const size = (width: number, height: number) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false });
   const look = async (theme: 'light' | 'dark') => { await page(`board.call('setPrefs', { prefs: { theme: '${theme}' } })`); await until(`matchMedia('(prefers-color-scheme: dark)').matches === ${theme === 'dark'}`); };
   const shoot = async (name: string) => {
     await page(`document.activeElement?.blur(); document.fonts.ready.then(() => new Promise((r) => setTimeout(r, 400)))`);
-    const { data } = await send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(path.join(shots, `${name}.png`), Buffer.from(data, 'base64'));
+    await picture(path.join(shots, `${name}.png`));
     console.log(`Saved ${name}.png`);
   };
 

@@ -7,6 +7,7 @@ import { mayPush } from './push.js';
 import { openPalette, type Command } from './palette.js';
 import { showMyWork } from './my-work.js';
 import { updateEverything } from './update-all.js';
+import { showUpdate } from './update.js';
 import { newOnRemote } from './news.js';
 import { applyPrefs, onImport, openSettings, type Update } from './settings.js';
 import type { ActivityEntry, RepoState, RepoView } from '../shared/types.js';
@@ -184,6 +185,7 @@ onChange({ repo: drawRepo, all: drawAll });
 onImport(update);
 window.board.onEvent((...[name, data]) => {
   if (name === 'progress') { store.progress[data.repoId] = data.run; drawRepo(data.repoId); }
+  if (name === 'update') showUpdate(data);
   if (name === 'activity') { store.activity.unshift(data); store.activity.length = Math.min(store.activity.length, 200); drawActivity(); }
 });
 
@@ -211,6 +213,7 @@ await loadConfig();
 applyPrefs();
 drawAll();
 drawActivity();
+api('getUpdate').then(showUpdate, () => {});
 await refreshAll();
 autoFetch();
 addEventListener('focus', tick);

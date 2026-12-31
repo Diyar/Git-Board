@@ -32,7 +32,7 @@
 [data-text=large] { font-size: 16px; }
 [data-density=compact] { --pad: 12px; --gap: 11px; --row: 0px; --control: 2px; }
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--edge) transparent; }
-body { margin: 0; overflow: hidden; height: 100vh; display: grid; grid-template-rows: auto 1fr auto; background: light-dark(rgb(217 226 236 / .92), var(--d-window, rgb(27 35 48 / .78))); color: var(--ink); }
+body { margin: 0; overflow: hidden; height: 100vh; display: grid; grid-template-rows: auto auto 1fr auto; background: light-dark(rgb(217 226 236 / .92), var(--d-window, rgb(27 35 48 / .78))); color: var(--ink); }
 h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
 h1 { font-size: 1.214rem; font-weight: 700; }
@@ -81,7 +81,9 @@ body:has(.menu, dialog, select:open) .titlebar { app-region: no-drag; }
 .titlebar select { max-width: 220px; }
 .logo { width: 22px; height: 22px; flex: none; }
 #top .bulk .soft { margin-right: 4px; }
-#board { display: flex; gap: 12px; padding: 0 16px 12px; overflow-x: auto; min-height: 0; }
+#update { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 10px; padding: 6px 8px 6px 14px; background: var(--panel); border: 1px solid var(--hairline); border-left: 4px solid var(--track); border-radius: 8px; }
+#update[hidden] { display: none; }
+#board { grid-row: 3; display: flex; gap: 12px; padding: 0 16px 12px; overflow-x: auto; min-height: 0; }
 article { flex: 1 0 430px; min-width: 0; background: var(--panel); border: 1px solid var(--hairline); border-radius: 10px; padding: 12px var(--pad) var(--pad); display: flex; flex-direction: column; overflow: hidden; }
 article > * { flex: none; }
 article.collapsed { flex: 0 0 280px; align-self: flex-start; }
@@ -163,7 +165,7 @@ button.behind { color: var(--waiting); padding: 0 4px; font-weight: 600; text-de
 .diff div { white-space: pre; padding: 0 10px; width: max-content; min-width: 100%; }
 .diff .add { background: light-dark(#c9ecd4, #1f4a33); } .diff .del { background: light-dark(#f9d2cf, #572b2c); } .diff .hunk { color: var(--soft); }
 
-#activity { border-top: 1px solid var(--hairline); padding: 4px 16px; }
+#activity { grid-row: 4; border-top: 1px solid var(--hairline); padding: 4px 16px; }
 #activity .row { flex-wrap: nowrap; }
 #activity code { font: 0.8571rem "Cascadia Code", Consolas, monospace; overflow-wrap: anywhere; }
 #activity .last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }

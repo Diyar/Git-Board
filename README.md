@@ -24,7 +24,7 @@ When a product lives in several repos, keeping their branches in step takes a lo
 - **Merges you repeat, saved.** A merge sequence brings `develop` into each feature branch, in order, without switching to them.
 - **Conflicts before they happen.** Git Board tries the merges in the background and names the files that would conflict.
 - **Careful by design.** It never force pushes, hard resets or discards changes, and most actions can be undone.
-- **Yours alone.** No account and no server. It uses the git and the credentials you already have.
+- **Yours alone.** No account and no server. Apart from your remotes, and AI if you turn it on, it only contacts GitHub, to look for a new version. It uses the git and the credentials you already have.
 
 **Today** gathers what needs you from every workspace:
 
@@ -45,6 +45,8 @@ The installers are not signed with a paid certificate, so your system warns the 
 - **Windows:** choose More info, then Run anyway.
 - **macOS:** try to open the app once, then choose Open Anyway under System Settings, Privacy & Security.
 - **Linux:** make the AppImage executable with `chmod +x`.
+
+**Updates:** on Windows and Linux, Git Board downloads new versions by itself and installs them when you restart it. The `.deb` asks for your password first. On macOS a message tells you about a new version, and you download it yourself. Turn this off under Settings, About. Version 0.1.0 can't update itself yet, so install the next version by hand once.
 
 Git Board is built and used on Windows. The macOS and Linux versions are newer and less tested.
 
@@ -103,7 +105,7 @@ Force push, hard reset, discard changes, rebase, delete remote branches, or dele
 
 ## Settings
 
-Stored in `settings.json`, in `%APPDATA%\Git Board` on Windows, `~/Library/Application Support/Git Board` on macOS and `~/.config/Git Board` on Linux. The Settings button covers appearance (theme, accent colour, text size, spacing), running in the background, the look before a push, automatic fetching and notifications, the editor, and export and import. Git uses its own credential manager; no git passwords are stored.
+Stored in `settings.json`, in `%APPDATA%\Git Board` on Windows, `~/Library/Application Support/Git Board` on macOS and `~/.config/Git Board` on Linux. The Settings button covers appearance (theme, accent colour, text size, spacing), running in the background, updates, the look before a push, automatic fetching and notifications, the editor, and export and import. Git uses its own credential manager; no git passwords are stored.
 
 ## Development
 
@@ -117,13 +119,14 @@ Stored in `settings.json`, in `%APPDATA%\Git Board` on Windows, `~/Library/Appli
 | `npm run build` | Quit Git Board first. Windows only. Makes `dist/win-unpacked`, a folder with `Git Board.exe` that runs without Node. Copy the whole folder to use it elsewhere. Same settings as `prod` |
 | `npm run dist` | Makes the installers for the system you are on, in `dist` |
 | `npm run demo` | Opens the app on invented repos. With `-- --shots docs` it saves the pictures of this page |
+| `npm run try-update` | Installs an old test version beside your own, lets it update itself, and removes it again |
 | `npm test` | Checks the types and tests the git engine |
 | `npm run compile` | Only checks the types and compiles to `out`. The commands above do this first |
 | `npm run shortcut` | Windows only. Puts a shortcut on the desktop: to the built app, or to `prod` when nothing was built yet |
 
 Needs Node 22.18 or newer and git 2.38 or newer. After changing the code, run `npm run build` again if the desktop shortcut starts the built app.
 
-To release, raise the version in `package.json`, add notes as `docs/releases/v<version>.md`, commit, and push a tag such as `v0.1.0`. GitHub then tests, builds and publishes it for every system.
+To release, add notes as `docs/releases/v<version>.md` and commit them, then run `npm version patch` (or `minor`) and `git push --follow-tags`. GitHub then tests, builds and publishes it for every system, and installed copies on Windows and Linux update themselves to it. The `latest*.yml` files of a release tell them what to download, so leave those in place.
 
 ### Tests
 

@@ -26,6 +26,7 @@ const PREFS: { [K in keyof Prefs]: Prefs[K][] } = {
   notify: [true, false],
   tray: [true, false],
   startup: [false, true],
+  updates: [true, false],
   pushReview: ['always', 'problems'],
   editor: ['vscode', 'cursor'],
 };

@@ -13,6 +13,7 @@
     "build": "node scripts/build.mts",
     "dist": "npm run compile && electron-builder --publish never",
     "demo": "npm run compile && node scripts/demo.mts",
+    "try-update": "npm run compile && node scripts/try-update.mts",
     "shortcut": "npm run compile && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1",
     "test": "npm run compile && node --test \"out/test/*.test.js\""
   },
@@ -45,6 +46,11 @@
           ]
         }
       ]
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "Diyar",
+      "repo": "Git-Board"
     },
     "artifactName": "Git-Board-${version}-${os}-${arch}.${ext}",
     "nsis": {
@@ -90,6 +96,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@google/genai": "^3.12.0",
+    "electron-updater": "^6.8.11",
     "openai": "^7.82.1"
   },
   "homepage": "https://github.com/Diyar/Git-Board",

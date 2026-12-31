@@ -23,6 +23,8 @@ export interface Prefs {
   /** Closing the window keeps the app beside the clock. */
   tray: boolean;
   startup: boolean;
+  /** Look for new versions, and install them where the system allows it. */
+  updates: boolean;
   pushReview: 'always' | 'problems';
   /** 'cursor' is Grok Build, under the name it had before. Saved settings use it. */
   editor: 'vscode' | 'cursor';
@@ -100,6 +102,14 @@ export type PlaceStatus = 'has' | 'copy' | 'remote' | 'missing';
 export interface Place { name: string; status: PlaceStatus }
 export interface Places { local: Place[]; remoteOnly: string[]; isMerge: boolean }
 
+/** Whether there is a newer Git Board. `available` has to be downloaded by hand, `ready` is downloaded and can be installed. */
+export type UpdateState =
+  | { status: 'off' | 'idle' | 'checking' | 'latest' }
+  | { status: 'available'; version: string }
+  | { status: 'downloading'; version: string; percent: number }
+  | { status: 'ready'; version: string; problem?: string }
+  | { status: 'failed'; message: string };
+
 // Running things
 
 export interface StepResult {
@@ -149,6 +159,11 @@ export interface Api {
   setPrefs: Action<{ prefs: Partial<Prefs> }, void>;
   getInfo: Action<{}, { version: string; git: string; settingsFile: string }>;
   openSettingsFolder: Action<{}, unknown>;
+  getUpdate: Action<{}, UpdateState>;
+  checkUpdate: Action<{}, UpdateState>;
+  /** Restarts into the new version. */
+  installUpdate: Action<{}, void>;
+  openReleases: Action<{}, unknown>;
   pickAndDiscover: Action<{}, { folder: string; found: string[] } | null>;
   addRepos: Action<{ workspaceId: string; paths: string[] }, void>;
   removeRepo: Action<Repo & { workspaceId: string }, void>;
@@ -244,7 +259,7 @@ export interface ApiProblem { code: string; message: string }
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: ApiProblem };
 
 /** Events the main process sends to the window. */
-export interface Events { progress: { repoId: string; run: Run }; activity: ActivityEntry }
+export interface Events { progress: { repoId: string; run: Run }; activity: ActivityEntry; update: UpdateState }
 export type Emit = <E extends keyof Events>(name: E, data: Events[E]) => void;
 /** What the preload script puts on `window.board`. */
 export interface Board {

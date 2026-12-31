@@ -62,7 +62,7 @@ test('import drops malformed sequences and unknown repo references', () => {
 });
 test('preferences have defaults, merge one at a time and survive a reload', () => {
   const c = fresh();
-  assert.deepEqual(c.data.prefs, { autoFetch: true, fetchMinutes: 5, theme: 'system', accent: 'blue', darkAccent: 'yellow', dark: 'black', density: 'comfortable', text: 'normal', graph: true, notify: true, tray: true, startup: false, pushReview: 'always', editor: 'vscode' });
+  assert.deepEqual(c.data.prefs, { autoFetch: true, fetchMinutes: 5, theme: 'system', accent: 'blue', darkAccent: 'yellow', dark: 'black', density: 'comfortable', text: 'normal', graph: true, notify: true, tray: true, startup: false, updates: true, pushReview: 'always', editor: 'vscode' });
   c.setPrefs({ theme: 'dark' }); c.setPrefs({ fetchMinutes: 30, autoFetch: false });
   const p = new Config(c.file).data.prefs;
   assert.deepEqual([p.theme, p.fetchMinutes, p.autoFetch, p.accent], ['dark', 30, false, 'blue']);
@@ -71,7 +71,7 @@ test('unknown preference values are ignored', () => {
   const c = fresh(); c.setPrefs({ accent: 'violet' });
   const strange: object = { theme: 'neon', accent: 7, fetchMinutes: 0, density: null, text: 'huge', extra: 1 };
   c.setPrefs(strange);
-  assert.deepEqual(c.data.prefs, { autoFetch: true, fetchMinutes: 5, theme: 'system', accent: 'violet', darkAccent: 'yellow', dark: 'black', density: 'comfortable', text: 'normal', graph: true, notify: true, tray: true, startup: false, pushReview: 'always', editor: 'vscode' });
+  assert.deepEqual(c.data.prefs, { autoFetch: true, fetchMinutes: 5, theme: 'system', accent: 'violet', darkAccent: 'yellow', dark: 'black', density: 'comfortable', text: 'normal', graph: true, notify: true, tray: true, startup: false, updates: true, pushReview: 'always', editor: 'vscode' });
 });
 test('a turned-off step stays off after a restart; steps that are on carry no flag', () => {
   const file = path.join(tempDir(), 's.json'); const c = new Config(file); const w = c.addWorkspace('W'); const r = c.addRepo(w.id, { path: '/a', name: 'a' });

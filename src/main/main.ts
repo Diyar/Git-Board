@@ -8,6 +8,7 @@ import { identityOf, keepStartEntry } from './identity';
 import { onActivity } from './git/run';
 import { createProviders } from './ai/providers';
 import { KeyStore } from './ai/keys';
+import { createUpdates, noUpdates } from './update';
 import type { Dialogs } from './api';
 import type { Emit, Prefs } from '../shared/types';
 
@@ -74,6 +75,14 @@ const useStartup = (on: boolean) => {
   app.setLoginItemSettings({ openAtLogin: on, name: 'Git Board', path: process.execPath, args: [...(app.isPackaged ? [] : [`"${root}"`]), '--hidden'] });
 };
 
+/** Only installed copies can update: the builder adds this file to them, and not to `npm run build`. Automated checks turn it on when they need it. */
+const makeUpdates = () => {
+  if (!app.isPackaged || (automated && !process.env.GIT_BOARD_UPDATES) || !fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return noUpdates;
+  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
+  autoUpdater.logger = null;
+  return createUpdates({ engine: autoUpdater, byHand: mac, asksPassword: !windows && !mac && !process.env.APPIMAGE, onState: (state) => emit('update', state) });
+};
+
 const createWindow = () => {
   const board = win = new BrowserWindow({
     width: 1360, height: 900, minWidth: 560, minHeight: 480, title, show: false,
@@ -118,10 +127,13 @@ else {
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
     const config = new Config(path.join(app.getPath('userData'), 'settings.json'));
     let { startup } = config.data.prefs;
+    const updates = makeUpdates();
+    let updating: boolean | undefined;
     const onPrefs = (prefs: Prefs) => {
       nativeTheme.themeSource = prefs.theme; // also recolours the window buttons
       useTray(prefs.tray);
       if (prefs.startup !== startup) { startup = prefs.startup; useStartup(startup); }
+      if (prefs.updates !== updating) { updating = prefs.updates; updates.auto(updating); }
     };
     onPrefs(config.data.prefs);
     startHidden = !!tray && (process.argv.includes('--hidden') || (mac && app.getLoginItemSettings().wasOpenedAtLogin));
@@ -133,7 +145,7 @@ else {
     });
     // Automated checks point this at a fake server. A built app ignores it.
     const endpoints = !app.isPackaged && process.env.GIT_BOARD_AI_ENDPOINTS ? JSON.parse(process.env.GIT_BOARD_AI_ENDPOINTS) : {};
-    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys });
+    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys, updates });
     ipcMain.handle('call', (_event, name, args) => call(name, args));
     onActivity((entry) => emit('activity', entry));
     // On a Mac, copy, paste and Quit only have shortcuts when a menu holds them.

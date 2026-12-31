@@ -54,6 +54,10 @@ jobs:
         env:
           APP: ${{ matrix.app }}
         run: ${{ matrix.name == 'linux' && 'xvfb-run -a' || '' }} node scripts/demo.mts --app "$APP" --shots shots
+      # Installs an old version and lets it update itself. On a Mac: checks that the message about a new version appears.
+      - name: Try an update
+        shell: bash
+        run: ${{ matrix.name == 'linux' && 'xvfb-run -a' || '' }} node scripts/try-update.mts --shots shots
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: 'shots-${{ matrix.name }}', path: shots, if-no-files-found: ignore }
@@ -62,6 +66,8 @@ jobs:
           name: installers-${{ matrix.name }}
           path: |
             dist/*.exe
+            dist/*.exe.blockmap
+            dist/latest*.yml
             dist/*.dmg
             dist/*.AppImage
             dist/*.deb
@@ -77,7 +83,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { pattern: 'installers-*', path: files, merge-multiple: true }
-      - run: cd files && sha256sum * > SHA256SUMS.txt
+      # Installed copies read these files to find and check an update. Without them nobody would get it.
+      - run: cd files && ls && ls latest.yml latest-mac.yml latest-linux.yml latest-linux-arm64.yml > /dev/null && grep -q win-x64.exe latest.yml && grep -q win-arm64.exe latest.yml && sha256sum *.exe *.dmg *.AppImage *.deb > SHA256SUMS.txt
       - env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" files/* --verify-tag --title "Git Board ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
