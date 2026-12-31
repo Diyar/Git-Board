@@ -1,0 +1,137 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, ipcMain, dialog, nativeTheme, safeStorage, shell, session } from 'electron';
+import { Config } from './config';
+import { createApi } from './api';
+import { openEditor, openTerminal } from './open';
+import { identityOf, keepStartEntry } from './identity';
+import { onActivity } from './git/run';
+import { createProviders } from './ai/providers';
+import { KeyStore } from './ai/keys';
+import type { Dialogs } from './api';
+import type { Emit, Prefs } from '../shared/types';
+
+// Dev mode keeps its own settings, so trying things out can't change the real board. A built app is never in dev mode.
+const isDev = !app.isPackaged && process.argv.includes('--dev');
+const title = isDev ? 'Git Board (dev)' : 'Git Board';
+if (process.env.GIT_BOARD_DATA) app.setPath('userData', process.env.GIT_BOARD_DATA); // automated checks
+else if (isDev) app.setPath('userData', path.join(app.getPath('appData'), 'Git Board Dev'));
+
+// Compiled files are in out/src/main. Pages, styles and pictures are used from where they are.
+const root = path.join(__dirname, '../../..');
+const page = path.join(root, 'src/renderer');
+const automated = !!process.env.GIT_BOARD_DATA;
+const identity = identityOf({ exe: process.execPath, root, packaged: app.isPackaged, dev: isDev });
+let win: BrowserWindow | null = null;
+const emit: Emit = (name, data) => { if (win && !win.isDestroyed()) win.webContents.send('event', name, data); };
+const first = (result: Electron.OpenDialogReturnValue) => (result.canceled ? null : result.filePaths[0]);
+const jsonFilter = { filters: [{ name: 'Git Board settings', extensions: ['json'] }] };
+/** Keeps notifications from being cleaned up while they can still be clicked. */
+const shownNotes = new Set<Notification>();
+const dialogs: Dialogs = {
+  pickFolder: async (title) => first(await dialog.showOpenDialog(win!, { title, properties: ['openDirectory'] })),
+  openFile: async () => first(await dialog.showOpenDialog(win!, { properties: ['openFile'], ...jsonFilter })),
+  saveFile: async (defaultPath) => (await dialog.showSaveDialog(win!, { defaultPath, ...jsonFilter })).filePath || null,
+  openFolder: (folder) => shell.openPath(folder),
+  openEditor: (editor, folder, file) => openEditor((link) => { try { return shell.readShortcutLink(link).target; } catch { return null; } }, editor, folder, file),
+  openTerminal,
+  openLink: (url) => { if (url.startsWith('https://')) return shell.openExternal(url); },
+  copyText: (text) => clipboard.writeText(text),
+  notify: (title, body) => {
+    if (automated || !win || win.isDestroyed() || win.isFocused()) return; // it is already on screen
+    const note = new Notification({ title, body });
+    shownNotes.add(note);
+    note.on('click', showWindow);
+    for (const end of ['click', 'close', 'failed'] as const) note.on(end as 'close', () => shownNotes.delete(note));
+    note.show();
+  },
+};
+
+// The app's header is the title bar. Windows still draws its own buttons over it, so snap layouts keep working.
+const TITLE_BAR = 48;
+const titleBar = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#e4eaf2' : '#1a2738', height: TITLE_BAR });
+
+/** Closing the window only hides it while there is an icon beside the clock to bring it back. */
+let tray: Tray | null = null;
+let quitting = false;
+let startHidden = false;
+const showWindow = () => { startHidden = false; if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+const useTray = (on: boolean) => {
+  if (!on || isDev) { tray?.destroy(); tray = null; if (win && !win.isVisible() && !startHidden) win.show(); return; }
+  if (tray) return;
+  tray = new Tray(path.join(root, 'assets/icon.ico'));
+  tray.setToolTip(title);
+  tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Git Board', click: showWindow }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }]));
+  tray.on('click', showWindow);
+};
+/** Automated checks and dev mode must not change what Windows starts. */
+const useStartup = (on: boolean) => {
+  if (isDev || automated) return;
+  app.setLoginItemSettings({ openAtLogin: on, name: 'Git Board', path: process.execPath, args: [...(app.isPackaged ? [] : [`"${root}"`]), '--hidden'] });
+};
+
+const createWindow = () => {
+  const board = win = new BrowserWindow({
+    width: 1360, height: 900, minWidth: 560, minHeight: 480, title, show: false,
+    icon: path.join(root, 'assets/icon.ico'), titleBarStyle: 'hidden', titleBarOverlay: titleBar(), backgroundMaterial: 'mica',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  if (process.platform === 'win32') win.setAppDetails(identity.window);
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  const recolour = () => board.setTitleBarOverlay(titleBar());
+  nativeTheme.on('updated', recolour);
+  win.on('closed', () => nativeTheme.off('updated', recolour));
+  win.once('ready-to-show', () => { if (!startHidden) board.show(); });
+  win.on('close', (e) => {
+    if (quitting || !tray) return;
+    e.preventDefault();
+    board.hide();
+    const told = path.join(app.getPath('userData'), 'tray-explained');
+    if (automated || fs.existsSync(told)) return;
+    fs.writeFileSync(told, '');
+    new Notification({ title: 'Git Board is still running', body: 'It keeps checking for new commits. To close it, right-click its icon beside the clock and choose Quit.' }).show();
+  });
+  win.on('page-title-updated', (e) => e.preventDefault());
+  if (isDev) {
+    win.webContents.openDevTools({ mode: 'detach' });
+    let timer: NodeJS.Timeout | undefined;
+    const reload = () => { clearTimeout(timer); timer = setTimeout(() => board.webContents.reloadIgnoringCache(), 150); };
+    const watchers = [page, path.join(__dirname, '../renderer')].map((folder) => fs.watch(folder, (_event, file) => { if (!file?.endsWith('.ts')) reload(); }));
+    win.on('closed', () => { clearTimeout(timer); for (const w of watchers) w.close(); });
+  }
+  win.loadFile(path.join(page, 'index.html'));
+};
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', (_event, args) => { if (!args.includes('--hidden')) showWindow(); });
+  app.on('before-quit', () => { quitting = true; });
+  app.setAppUserModelId(identity.id);
+  app.whenReady().then(() => {
+    if (process.platform === 'win32' && !automated) keepStartEntry(shell, path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs'), identity);
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
+    const config = new Config(path.join(app.getPath('userData'), 'settings.json'));
+    let { startup } = config.data.prefs;
+    const onPrefs = (prefs: Prefs) => {
+      nativeTheme.themeSource = prefs.theme; // also recolours the window buttons
+      useTray(prefs.tray);
+      if (prefs.startup !== startup) { startup = prefs.startup; useStartup(startup); }
+    };
+    onPrefs(config.data.prefs);
+    startHidden = !!tray && process.argv.includes('--hidden');
+    const keys = new KeyStore(path.join(app.getPath('userData'), 'ai-keys.json'), {
+      available: () => safeStorage.isAsyncEncryptionAvailable(),
+      encrypt: (t) => safeStorage.encryptStringAsync(t),
+      decrypt: async (b) => (await safeStorage.decryptStringAsync(b)).result,
+    });
+    // Automated checks point this at a fake server. A built app ignores it.
+    const endpoints = !app.isPackaged && process.env.GIT_BOARD_AI_ENDPOINTS ? JSON.parse(process.env.GIT_BOARD_AI_ENDPOINTS) : {};
+    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys });
+    ipcMain.handle('call', (_event, name, args) => call(name, args));
+    onActivity((entry) => emit('activity', entry));
+    if (!isDev) Menu.setApplicationMenu(null);
+    createWindow();
+  });
+  app.on('window-all-closed', () => app.quit());
+}

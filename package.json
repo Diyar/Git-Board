@@ -1,0 +1,44 @@
+{
+  "name": "git-board",
+  "productName": "Git Board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One screen for the branches of all your projects",
+  "main": "out/src/main/main.js",
+  "scripts": {
+    "compile": "tsc -b",
+    "start": "npm run prod",
+    "dev": "node scripts/dev.mts",
+    "prod": "npm run compile && electron .",
+    "build": "node scripts/build.mts",
+    "shortcut": "npm run compile && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1",
+    "test": "npm run compile && node --test \"out/test/*.test.js\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.1.2"
+  },
+  "author": "Git Board",
+  "build": {
+    "appId": "local.git-board",
+    "files": [
+      "out/src/**/*.js",
+      "src/renderer/*.{html,css}",
+      "assets/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "icon": "assets/icon.ico"
+    }
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@google/genai": "^3.12.0",
+    "openai": "^7.82.1"
+  }
+}

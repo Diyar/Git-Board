@@ -1,0 +1,219 @@
+import { h, button, openDialog, askText, ask, asError, toast, openMenu, replaceKeeping } from './ui.js';
+import { store, onChange, redrawAll, loadConfig, api, report, act, merge, describeRun, workspace, repoIds, shownIds, selectedIds, refresh, refreshAll, switchBranch, pulled, tell } from './store.js';
+import { column } from './column.js';
+import { showToday, todayView } from './today.js';
+import { commitTogether } from './joint-commit.js';
+import { mayPush } from './push.js';
+import { openPalette, type Command } from './palette.js';
+import { showMyWork } from './my-work.js';
+import { updateEverything } from './update-all.js';
+import { newOnRemote } from './news.js';
+import { applyPrefs, onImport, openSettings, type Update } from './settings.js';
+import type { ActivityEntry, RepoState, RepoView } from '../shared/types.js';
+
+const top = document.getElementById('top')!;
+const board = document.getElementById('board')!;
+const activity = document.getElementById('activity')!;
+
+/** Redrawing would end a drag halfway. The board is drawn again as soon as the column is dropped. */
+const dragging = () => !!board.querySelector(':scope > .dragging');
+const drawRepo = (id: string) => { if (dragging()) return; if (store.today) { drawAll(); return; } const el = board.querySelector<HTMLElement>(`[data-repo="${CSS.escape(id)}"]`); if (el) replaceKeeping(el, ...column(id).filter((x) => !!x)); drawTop(); };
+
+const update: Update = async (name, args) => { const v = await report((api as (n: typeof name, a: typeof args) => ReturnType<typeof api<typeof name>>)(name, args).then((x) => x ?? true)); await loadConfig(); redrawAll(); refreshAll(); return v; };
+const addWorkspace = async () => {
+  const r = await askText({ title: 'New workspace', label: 'Name', action: 'Create workspace', hint: 'A workspace is a group of repos shown together, such as one product.' });
+  if (r) await update('addWorkspace', { name: r.text });
+  return !!r;
+};
+const addRepos = async () => {
+  if (!workspace() && !(await addWorkspace())) return;
+  const ws = workspace();
+  if (!ws) return;
+  const picked = await report(api('pickAndDiscover'));
+  if (!picked) return;
+  if (!picked.found.length) { toast(`No git repos found in ${picked.folder}.`, 'error'); return; }
+  const chosen = new Set(picked.found.length === 1 ? picked.found : []);
+  const ok = picked.found.length === 1 || await openDialog({ title: 'Choose repos to add', action: 'Add repos',
+    body: [h('p', { class: 'soft' }, `Found in ${picked.folder}`), h('div', { class: 'scroll' }, picked.found.map((p) => h('label', { class: 'check' }, h('input', { type: 'checkbox', onchange: (e) => (e.target.checked ? chosen.add(p) : chosen.delete(p)) }), p.slice(picked.folder.length + 1))))],
+    submit: () => { if (!chosen.size) throw new Error('Tick at least one repo.'); return true; } });
+  if (ok) await update('addRepos', { workspaceId: ws.id, paths: [...chosen] });
+};
+
+/** Does one thing in every selected repo at the same time, then reports each result. */
+const inSelected = async (title: string, action: (id: string, state: RepoState | undefined) => Promise<string | false | null | undefined>) => {
+  const ids = selectedIds();
+  const rows = await Promise.all(ids.map(async (id) => {
+    try { return [id, 'ok', (await action(id, store.repos[id])) || 'Cancelled'] as const; } catch (problem) { const e = asError(problem); return [id, e.skip ? 'skipped' : 'error', e.message] as const; }
+  }));
+  await openDialog({ title, cancel: 'Close', body: h('ul', { class: 'results' }, rows.map(([id, kind, text]) => h('li', { class: kind }, h('b', {}, store.config.repos[id].name), h('span', {}, text)))) });
+};
+function skip(message: string): never { throw Object.assign(new Error(message), { skip: true }); }
+const usable = (s: RepoState | undefined): RepoView => (s?.state === 'ok' ? s : skip('Skipped: the folder is not available.'));
+const onBranch = (s: RepoState | undefined) => usable(s).head.branch ?? skip('Skipped: not on a branch.');
+
+const bulk = {
+  fetch: () => inSelected('Fetch', async (id, s) => { usable(s); if (!store.config.repos[id].remote) skip('Skipped: no remote.'); await act(id, 'Fetching', 'fetch'); return 'Fetched'; }),
+  pull: () => inSelected('Pull', async (id, s) => {
+    const branch = onBranch(s);
+    if (!usable(s).branches.find((b) => b.current)?.upstream) skip(`Skipped: ${branch} is not on the remote.`);
+    const r = await act(id, 'Pulling', 'pull', { branch });
+    if (r.status === 'diverged') throw new Error(`${branch} and its remote copy both have new commits. Use Pull in this repo to merge them.`);
+    return pulled(r);
+  }),
+  push: async () => {
+    const targets = selectedIds().flatMap((id) => { const b = store.repos[id]?.head?.branch; return b && store.config.repos[id].remote ? [{ id, branches: [b] }] : []; });
+    if (await mayPush(targets)) await bulk.pushNow();
+  },
+  pushNow: () => inSelected('Push', async (id, s) => {
+    const branch = onBranch(s);
+    if (!store.config.repos[id].remote) skip('Skipped: no remote.');
+    return (await act(id, 'Pushing', 'push', { branch })) && `Pushed ${branch}`;
+  }),
+  switchTo: async () => {
+    const ids = selectedIds();
+    const count = new Map<string, number>();
+    for (const id of ids) for (const b of store.repos[id]?.branches ?? []) count.set(b.name, (count.get(b.name) ?? 0) + 1);
+    const names = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    if (!names.length) return;
+    const pick = h('select', {}, names.map(([n, c]) => h('option', { value: n }, c === ids.length ? n : `${n} (in ${c} of ${ids.length})`)));
+    if (!(await openDialog({ title: 'Switch selected repos', action: 'Switch', body: h('label', { class: 'field' }, 'Branch', pick) }))) return;
+    await inSelected(`Switch to ${pick.value}`, async (id, s) => {
+      if (!usable(s).branches.some((b) => b.name === pick.value)) skip('Skipped: no such branch here.');
+      return (await switchBranch(id, pick.value)) && 'Switched';
+    });
+  },
+  newBranch: async () => {
+    const from = h('select', {}, h('option', { value: '' }, 'The branch each repo is on'), [...new Set(selectedIds().flatMap((id) => (store.repos[id]?.branches ?? []).map((b) => b.name)))].sort().map((n) => h('option', { value: n }, n)));
+    const name = h('input', { type: 'text', spellcheck: 'false' });
+    const go = h('input', { type: 'checkbox', checked: true });
+    if (!(await openDialog({ title: 'New branch in selected repos', action: 'Create branches', body: [h('label', { class: 'field' }, 'Name', name), h('label', { class: 'field' }, 'Start from', from), h('label', { class: 'check' }, go, 'Switch to it')],
+      submit: () => { if (!name.value.trim()) throw new Error('Give the branch a name.'); return true; } }))) return;
+    await inSelected(`New branch ${name.value.trim()}`, async (id, s) => {
+      const source = from.value || onBranch(s);
+      if (!usable(s).branches.some((b) => b.name === source)) skip(`Skipped: no branch “${source}” here.`);
+      const made = await act(id, 'Creating', 'createBranch', { name: name.value, from: `refs/heads/${source}` });
+      if (go.checked) return (await switchBranch(id, made.branch)) ? 'Created and switched' : 'Created, not switched';
+      return 'Created';
+    });
+  },
+  sequence: async () => {
+    const names = [...new Set(selectedIds().flatMap((id) => store.config.repos[id].sequences.map((s) => s.name)))];
+    if (!names.length) { toast('None of the selected repos has a merge sequence yet.', 'error'); return; }
+    const pick = h('select', {}, names.map((n) => h('option', { value: n }, n)));
+    if (names.length > 1 && !(await openDialog({ title: 'Run a sequence in selected repos', action: 'Run sequence', body: h('label', { class: 'field' }, 'Sequence', pick) }))) return;
+    await inSelected(`Run ${pick.value}`, async (id, s) => {
+      usable(s);
+      const seq = store.config.repos[id].sequences.find((x) => x.name === pick.value) ?? skip('Skipped: no sequence with this name here.');
+      if (seq.steps.every((x) => x.off)) skip('Skipped: every step is turned off here.');
+      const r = await merge(id, seq.steps, { quiet: true });
+      if (r && r.status !== 'done') throw new Error(describeRun(r));
+      return r && describeRun(r);
+    });
+  },
+};
+
+const workspaceMenu = (e: MouseEvent & { currentTarget: HTMLElement }) => {
+  const ws = workspace();
+  openMenu(e.currentTarget, [
+    { label: 'New workspace', run: addWorkspace },
+    ws && { label: 'Rename workspace', run: async () => { const r = await askText({ title: 'Rename workspace', label: 'Name', value: ws.name, action: 'Rename' }); if (r) update('renameWorkspace', { workspaceId: ws.id, name: r.text }); } },
+    ws && { label: 'Delete workspace', danger: true, run: async () => {
+      if (await ask({ title: `Delete the workspace “${ws.name}”?`, danger: true, action: 'Delete workspace', message: 'Your repos on disk are not touched. Sequences saved for repos that are in no other workspace are deleted.' })) update('removeWorkspace', { workspaceId: ws.id });
+    } },
+  ]);
+};
+
+const search = () => {
+  const chosen = selectedIds().length > 0 && !store.today;
+  const general: Command[] = [
+    ...(chosen ? [{ label: 'Update everything', run: updateEverything }, { label: 'Commit in several repos', run: commitTogether }, { label: 'Fetch in ticked repos', run: bulk.fetch }, { label: 'Pull in ticked repos', run: bulk.pull }, { label: 'Push in ticked repos', run: bulk.push }, { label: 'Switch branch in ticked repos', run: bulk.switchTo }, { label: 'New branch in ticked repos', run: bulk.newBranch }, { label: 'Run sequence in ticked repos', run: bulk.sequence }] : []),
+    { label: store.today ? 'Close Today' : 'Today', run: () => showToday(!store.today) }, { label: 'My work', run: showMyWork }, { label: 'Settings', run: () => openSettings() }, { label: 'Add repos', run: addRepos },
+    ...store.config.workspaces.filter((w) => w.id !== workspace()?.id).map((w) => ({ label: w.name, hint: 'Workspace', run: () => { store.today = false; store.unselected.clear(); return update('selectWorkspace', { workspaceId: w.id }); } })),
+  ];
+  return openPalette(general);
+};
+addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || document.querySelector('dialog') || !store.config.workspaces.length) return;
+  e.preventDefault();
+  document.querySelector('.menu')?.remove();
+  search();
+});
+
+let topKey = '';
+function drawTop() {
+  const ws = workspace();
+  const ids = repoIds();
+  const chosen = selectedIds();
+  const busy = chosen.some((id) => store.busy[id]);
+  const key = JSON.stringify([store.config.workspaces, ws?.id, chosen, busy, store.today]);
+  if (key === topKey) return;
+  topKey = key;
+  const action = (label: string, fn: () => unknown, k: string, icon: string) => button(label, fn, { class: icon, disabled: busy || !chosen.length, 'data-key': k });
+  replaceKeeping(top,
+    h('div', { class: 'row titlebar' }, h('img', { src: '../../assets/icon.svg', alt: '', class: 'logo' }), h('h1', {}, 'Git Board'),
+      store.config.workspaces.length > 0 && button('Today', () => { showToday(!store.today); if (store.today) autoFetch(); }, { class: 'i-today', 'data-key': 'today', 'aria-pressed': String(store.today), title: 'What needs you, in every workspace' }),
+      store.config.workspaces.length > 0 && h('select', { 'aria-label': 'Workspace', 'data-key': 'ws', value: ws?.id, onchange: (e) => { store.today = false; store.unselected.clear(); update('selectWorkspace', { workspaceId: e.target.value }); } }, store.config.workspaces.map((w) => h('option', { value: w.id }, w.name))),
+      button('⋯', workspaceMenu, { class: 'quiet more', 'aria-label': 'Workspace actions', 'data-key': 'ws-menu' }),
+      button('Add repos', addRepos, { 'data-key': 'add' }), h('span', { class: 'grow' }), store.config.workspaces.length > 0 && button('Search', search, { class: 'quiet i-search', 'data-key': 'search-all', title: 'Search branches and actions (Ctrl+K)' }), button('Settings', () => openSettings(), { class: 'quiet i-settings', 'data-key': 'settings' })),
+    ...(store.today ? [h('div', { class: 'row bulk' }, h('span', { class: 'soft' }, 'What needs you, in every workspace'), button('Fetch all repos', fetchAll, { class: 'i-fetch', 'data-key': 'fetch-all' }), button('My work', showMyWork, { class: 'i-work', 'data-key': 'my-work', title: 'Your commits in every repo, by day' }))] : ids.length ? [h('div', { class: 'row bulk' }, h('span', { class: 'soft' }, `${chosen.length} of ${ids.length} repos selected`),
+      action('Update everything', updateEverything, 'b0', 'i-update'), action('Commit', commitTogether, 'b7', 'i-commit'), action('Fetch', bulk.fetch, 'b1', 'i-fetch'), action('Pull', bulk.pull, 'b2', 'i-pull'), action('Push', bulk.push, 'b3', 'i-push'), action('Switch branch', bulk.switchTo, 'b4', 'i-switch'), action('New branch', bulk.newBranch, 'b5', 'i-branch'), action('Run sequence', bulk.sequence, 'b6', 'i-run'))] : []));
+}
+function drawActivity() {
+  const last = store.activity[0];
+  const row = (a: ActivityEntry) => h('li', { class: a.ok ? '' : 'error' }, h('span', { class: 'soft' }, new Date(a.at).toLocaleTimeString()), h('span', { class: 'soft' }, a.cwd.split(/[\\/]/).at(-1)), h('code', {}, a.command), !a.ok && h('span', {}, a.message));
+  replaceKeeping(activity, h('div', { class: 'row' },
+    button(store.activityOpen ? 'Hide activity' : 'Show activity', () => { store.activityOpen = !store.activityOpen; drawActivity(); }, { class: 'quiet', 'data-key': 'activity', 'aria-expanded': String(store.activityOpen) }),
+    !store.activityOpen && last && h('code', { class: last.ok ? 'last' : 'last error' }, last.command)),
+  ...(store.activityOpen ? [h('ul', { 'data-scroll': 'activity' }, store.activity.length ? store.activity.map(row) : h('li', { class: 'empty' }, 'Git commands you run from here are listed here.'))] : []));
+}
+const drawAll = () => {
+  if (dragging()) return;
+  topKey = '';
+  drawTop();
+  if (store.today) { replaceKeeping(board, todayView()); return; }
+  const ids = repoIds();
+  if (!ids.length) {
+    board.replaceChildren(h('div', { class: 'welcome' }, h('h2', {}, workspace() ? 'Add the repos you work on together' : 'See every branch of your projects in one place'),
+      h('p', {}, 'Choose one repo, or a folder that contains several and tick the ones you want.'), button('Add repos', addRepos, { class: 'primary' })));
+    return;
+  }
+  replaceKeeping(board, ...ids.map((id) => h('article', { 'data-repo': id, class: store.collapsed.has(id) ? 'collapsed' : '', 'data-scroll': id }, ...column(id))));
+};
+
+onChange({ repo: drawRepo, all: drawAll });
+onImport(update);
+window.board.onEvent((...[name, data]) => {
+  if (name === 'progress') { store.progress[data.repoId] = data.run; drawRepo(data.repoId); }
+  if (name === 'activity') { store.activity.unshift(data); store.activity.length = Math.min(store.activity.length, 200); drawActivity(); }
+});
+
+/** Quiet background fetch. A failure only shows in the activity list, so being offline isn't nagging. */
+let lastFetch = 0;
+const autoFetch = async () => {
+  if (!store.config.prefs.autoFetch) return;
+  lastFetch = Date.now();
+  await Promise.all(shownIds().filter((id) => store.config.repos[id].remote && !store.busy[id]).map(async (id) => {
+    const before = store.repos[id];
+    await window.board.call('fetch', { repoId: id });
+    await refresh(id);
+    const names = newOnRemote(before, store.repos[id]);
+    if (names.length) tell(`${store.config.repos[id].name}: new commits`, `On the remote for ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}.`);
+  }));
+};
+const fetchAll = async () => {
+  const ids = shownIds().filter((id) => store.config.repos[id].remote);
+  const failed = (await Promise.all(ids.map((id) => act(id, 'Fetching', 'fetch').then(() => null, () => store.config.repos[id].name)))).filter(Boolean);
+  if (failed.length) toast(`Couldn't fetch ${failed.join(', ')}. See the activity list for the reason.`, 'error'); else toast('All repos fetched.');
+};
+const tick = () => { if (!document.hidden) refreshAll(); };
+
+await loadConfig();
+applyPrefs();
+drawAll();
+drawActivity();
+await refreshAll();
+autoFetch();
+addEventListener('focus', tick);
+document.addEventListener('visibilitychange', tick);
+setInterval(tick, 10_000);
+setInterval(() => { if (Date.now() - lastFetch >= store.config.prefs.fetchMinutes * 60_000 - 1000) autoFetch(); }, 60_000);

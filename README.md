@@ -1,0 +1,90 @@
+# Git Board
+
+One window for the branches of several git repos: see what is ahead or behind, and fetch, pull, push, switch, commit, stash, branch and merge without leaving it.
+
+## Start
+
+    npm install
+    npm start
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | For changing the app: own settings (`Git Board Dev`), developer tools open, compiles and reloads when the code changes |
+| `npm run prod` | Your normal board. `npm start` does the same |
+| `npm run build` | Quit Git Board first. Makes `dist/win-unpacked`, a folder with `Git Board.exe` that runs without Node. Copy the whole folder to use it elsewhere. Same settings as `prod` |
+| `npm test` | Checks the types and tests the git engine |
+| `npm run compile` | Only checks the types and compiles to `out`. The commands above do this first |
+| `npm run shortcut` | Puts a shortcut on the desktop: to the built app, or to `prod` when nothing was built yet |
+
+Needs Node 22.18 or newer and git 2.38 or newer. After changing the code, run `npm run build` again if the desktop shortcut starts the built app.
+
+## Ideas
+
+- **Workspace:** a group of repos shown side by side. A repo can be in several.
+- **Selected repos:** the top row of buttons acts on every ticked repo and reports each result. Repos an action doesn't fit are skipped.
+- **Update everything:** in every ticked repo, fetches, pulls every branch that is only behind and runs a merge sequence. A repo that stops at a conflict doesn't hold up the others. One summary at the end, with one button to push what was merged.
+- **Commit in several repos:** Commit in the top row makes one commit per ticked repo, with the same message.
+- **Merge sequence:** saved merge steps, run in order with one button. Pushing is separate.
+- **New commits:** click a branch's `↓` count to see only the commits its remote copy has and it doesn't, with a Pull button. Your current branch isn't affected.
+- **Local and remote in History:** Fetch brings in the new commits of every branch without changing yours. History then shows all local branches together with their remote copies, or one branch if you pick it. A commit on one side only says so: `↓ Remote only` is not pulled yet, `↑ Local only` is not pushed yet. The tabs above the list show one side alone. Commits without a mark are on both.
+- **Branch graph:** History draws a line per branch, with curves where branches split and merge, and names the branches at their latest commit. The ring is where you are; a hollow dot is a merge. Untick Graph to hide it. It steps aside while you search or look at one side only.
+- **Pull all branches:** fetches, then updates every branch that is only behind its remote copy, without switching. Branches with commits on both sides are skipped and named.
+- **Undo:** appears after a commit, pull, merge, brought commit or deleted branch, and puts the branches back. An undone commit's changes stay in your files. Works several times in a row, until the result is pushed, the branches move some other way, or the app closes. Uncommitted work is never overwritten.
+- **Compare branches:** in History and in a branch's `⋯` menu. Shows the commits one branch has and another doesn't, and the files that merging would change or that would conflict.
+- **Create pull request:** in a branch's `⋯` menu. Pushes the branch if needed, then opens the page of Azure DevOps, GitHub, GitLab or Bitbucket with both branches filled in.
+- **Commit part of a file:** open an edited file under Changes and tick the parts to commit. The rest stays uncommitted. Files that are new, renamed or not UTF-8 text are only committed whole. Write with AI still looks at the whole file.
+- **Look before you push:** every push first shows its commits and files, and warns about conflict markers and what looks like passwords or keys, in any of the commits going out. It compares with the last fetch. Settings, General can limit it to problems only. The check can miss things.
+- **Remembered conflict fixes:** a conflict you resolved before is filled in the same way next time and stays marked as a conflict until you have checked it. Start over brings the conflict back and forgets the fix. This uses git's own `rerere`, which keeps its notes in the repo's `.git/rr-cache`; once that folder exists, git also uses it on the command line. Set `rerere.enabled` to `false` in a repo to turn it off.
+- **File history:** in a repo's `⋯` menu, and above the diff of a file. Follows the file through renames.
+- **Release notes:** in Compare branches. A list of the commits to edit and copy, which AI can rewrite for users.
+- **Search:** `Ctrl+K` finds branches, repos and actions by a few letters.
+- **Beside the clock:** closing the window keeps Git Board running, so it can notify you. Quit from the icon's right-click menu. Turn this off, or start with Windows, under Settings, General.
+- **Fix last commit:** under Changes. Changes its message or adds files, only while no other branch or remote has it.
+- **Clean up:** under Branches. Lists local branches whose commits are all in another branch, or whose remote copy was deleted, and deletes the ones you tick.
+- **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code or Grok Build (formerly Cursor), chosen under Settings, Editor. Windows only.
+- **Notifications:** new commits found by automatic fetching, and newly expected conflicts, while another window is in front. Covers the open workspace, or every repo while Today is open. Turn off under Settings, Fetching.
+- **My work:** under Today. Your own commits in every repo by day, ready to copy as text. Found by the email address git uses in each repo.
+- **Today:** what needs you across all workspaces: merges, conflicts, branches to pull or push, uncommitted files and old stashes.
+- **Skip a step:** the switch beside each step on the Merge tab turns it off or on without editing the sequence. It stays that way until you change it.
+- **Expected conflicts:** the Merge tab plays the sequence through in a scratch folder and names the files that would conflict before you run it.
+- **Where is this commit:** open a commit in History to see which branches have it, and bring it to one that doesn't. If that would conflict, nothing changes.
+- **Protected branches:** merging into or pushing one asks first. Set them under a repo's `⋯` menu, Repo settings.
+
+## How a merge sequence works
+
+1. It fetches, then fast-forwards the branches involved if they are only behind their remote copy. If one has diverged it stops.
+2. A branch you are not on is merged in the background (`git merge-tree`, `commit-tree`, `update-ref`). Your files and current branch are not touched. Git hooks such as `post-merge` do not run for these merges.
+3. The branch you are on is merged with a normal `git merge`.
+4. A conflict is found before the branch changes. You choose to resolve it in your editor or stop. Unfinished sequences survive a restart.
+
+## AI (optional)
+
+Off until you choose a provider under Settings, AI: Claude, OpenAI, Google Gemini, or any server that speaks the OpenAI format.
+
+- **Write with AI** suggests a commit message for the ticked files, in the style of the project's recent commits.
+- **Fix with AI** suggests a result for each conflict in a file. Only the conflict blocks can change; you review and edit them before anything is written, and the merge is only committed when you continue it.
+- **Write with AI** in Release notes sends the commit messages of the comparison, not the code.
+- Data is sent only when you click one of these. Files that usually hold secrets (`src/main/ai/privacy.ts`) are never sent, and values that look like passwords are masked.
+- Keys are encrypted by the operating system in `ai-keys.json` beside the settings, and are never part of an export.
+
+## What it never does
+
+Force push, hard reset, discard changes, rebase, delete remote branches, or delete a branch whose commits are in no other branch.
+
+## Settings
+
+Stored in `%APPDATA%\Git Board\settings.json`. The Settings button covers appearance (theme, accent colour, text size, spacing), running in the background, the look before a push, automatic fetching and notifications, the editor, and export and import. Git uses its own credential manager; no git passwords are stored.
+
+## Tests
+
+`npm test` runs the git engine against temporary repos. It does not touch your own repos or git settings.
+
+## Code
+
+TypeScript in strict mode, compiled by `tsc` to `out`.
+
+- `src/shared/types.ts`: the data and actions that both sides use. Add a new action here first
+- `src/main/git`: the git engine (`run`, `read`, `actions`, `sequence`, `undo`, `compare` and others)
+- `src/main/ai`: providers, commit messages, conflict fixes and key storage
+- `src/main/api.ts`: every action the window can ask for
+- `src/renderer`: the window, one module per panel

@@ -1,0 +1,45 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fail } from './git/run';
+import type { Prefs } from '../shared/types';
+
+type Editor = Prefs['editor'];
+interface Known { name: string; command: string; up: string; programs: string[]; folders: string[]; shortcuts: string[] }
+const EDITORS: Record<Editor, Known> = {
+  vscode: { name: 'VS Code', command: 'code.cmd', up: '..', programs: ['Code.exe'], folders: ['Microsoft VS Code'], shortcuts: ['Visual Studio Code'] },
+  // Cursor became Grok Build in November 2026. Both names are looked for, because older installs keep theirs.
+  // The `grok` command is left out on purpose: it starts a separate terminal program, not the editor.
+  cursor: { name: 'Grok Build', command: 'cursor.cmd', up: '../../..', programs: ['Grok Build.exe', 'Cursor.exe'], folders: ['Grok Build', 'grok-build', 'cursor'], shortcuts: ['Grok Build', 'Cursor'] },
+};
+interface Computer { exists?: (file: string) => boolean; /** The program a shortcut starts, or null. */ targetOf?: (shortcut: string) => string | null }
+/** The editor's own program. Its `.cmd` is only used to find it, because running that would need a shell. */
+export const findEditor = (editor: Editor, env: NodeJS.ProcessEnv, { exists = fs.existsSync, targetOf = () => null }: Computer = {}) => {
+  const { command, up, programs, folders, shortcuts } = EDITORS[editor];
+  const inside = (dir: string) => programs.map((p) => path.join(dir, p));
+  const onPath = (env.PATH ?? env.Path ?? '').split(path.delimiter).filter(Boolean).filter((dir) => exists(path.join(dir, command))).flatMap((dir) => inside(path.join(dir, up)));
+  const places = [env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs'), env.ProgramFiles].filter((d) => !!d) as string[];
+  const usual = [...onPath, ...places.flatMap((d) => folders.flatMap((f) => inside(path.join(d, f))))].find(exists);
+  if (usual) return usual;
+  // The Start Menu knows the program whatever it is called.
+  const menus = [env.APPDATA, env.ProgramData].filter((d) => !!d).map((d) => path.join(d as string, 'Microsoft', 'Windows', 'Start Menu', 'Programs'));
+  const links = menus.flatMap((m) => shortcuts.flatMap((s) => [path.join(m, `${s}.lnk`), path.join(m, s, `${s}.lnk`)])).filter(exists);
+  return links.map(targetOf).find((t) => !!t && /\.exe$/i.test(t) && exists(t)) ?? null;
+};
+const start = (command: string, args: string[], cwd: string) => new Promise<void>((resolve, reject) => {
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE; // would turn the editor into plain Node
+  const child = spawn(command, args, { cwd, env, detached: true, stdio: 'ignore' });
+  child.once('error', reject);
+  child.once('spawn', () => { child.unref(); resolve(); });
+});
+export const openEditor = async (targetOf: Computer['targetOf'], editor: Editor, folder: string, file?: string) => {
+  const exe = findEditor(editor, process.env, { targetOf }) ?? fail('NO_EDITOR', `${EDITORS[editor].name} was not found on this computer. Choose another editor under Settings, Editor.`);
+  await start(exe, [folder, ...(file ? ['--goto', path.join(folder, file)] : [])], folder);
+};
+/** The folder is passed as the working folder, never as text a terminal could read as a command. */
+export const openTerminal = async (folder: string) => {
+  try { await start('wt.exe', ['-d', '.'], folder); } catch {
+    await start('cmd.exe', ['/c', 'start', 'powershell.exe', '-NoExit'], folder);
+  }
+};

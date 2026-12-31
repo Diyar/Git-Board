@@ -1,0 +1,354 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import { git, enqueue, fail, GitError, messageOf } from './git/run';
+import * as read from './git/read';
+import * as actions from './git/actions';
+import * as sequence from './git/sequence';
+import { history } from './git/history';
+import { forecast } from './git/forecast';
+import { places, bring } from './git/places';
+import { snapshot, entryFor, problemWith, undo, type UndoEntry } from './git/undo';
+import { compare, compareDiff } from './git/compare';
+import { pushPreview } from './git/push-preview';
+import { fileHistory, listFiles } from './git/file-history';
+import { startOver } from './git/remembered';
+import { finished, deleteBranches } from './git/cleanup';
+import { myWork } from './git/my-work';
+import { pullRequestUrl } from './pull-request';
+import { discover } from './discover';
+import { PROVIDERS } from './ai/providers';
+import * as assist from './ai/assist';
+import type { Config } from './config';
+import type { Picked, Target } from './git/actions';
+import type { Generate, Providers } from './ai/providers';
+import type { KeyStore } from './ai/keys';
+import type { Answer, ApiName, Branch, Change, Confirm, Emit, Handlers, Prefs, ProviderId, Run } from '../shared/types';
+
+export interface Dialogs {
+  pickFolder(title: string): Promise<string | null>;
+  openFile(): Promise<string | null>;
+  saveFile(name: string): Promise<string | null>;
+  openFolder(folder: string): unknown;
+  openEditor(editor: Prefs['editor'], folder: string, file?: string): Promise<void>;
+  openTerminal(folder: string): Promise<void>;
+  openLink(url: string): unknown;
+  copyText(text: string): void;
+  notify(title: string, body: string): void;
+}
+interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore }
+
+const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
+const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
+
+/**
+ * Every action the window may ask for, by name. Returns `call(name, args)`, which never throws:
+ * it answers { ok, value } or { ok: false, error }. A value with `confirm` means nothing was done yet.
+ */
+const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys }: Parts) => {
+  const target = (id: string): Target => { const r = config.repo(id); return { path: r.path, remote: r.remote }; };
+  const busyRepos = new Set<string>();
+  const act = <T>(id: string, action: (repo: Target) => Promise<T>) => enqueue(config.repo(id).path, async () => {
+    const { path: repoPath } = config.repo(id);
+    busyRepos.add(repoPath);
+    try { return await action(target(id)); } finally { busyRepos.delete(repoPath); }
+  });
+  /** What can be undone per repo, newest last. Kept until the app closes. */
+  const undos = new Map<string, UndoEntry[]>();
+  /** Like `act`, and remembers where the branches were, also when the action fails halfway. */
+  const undoable = <T>(id: string, label: string, action: (repo: Target) => Promise<T>, keepFiles = false) => act(id, async (r) => {
+    const before = await snapshot(r.path);
+    try { return await action(r); } finally {
+      const entry = await entryFor(r.path, label, before, keepFiles);
+      if (entry) undos.set(id, [...(undos.get(id) ?? []), entry].slice(-20));
+    }
+  });
+  /** The newest entry that still fits. When it no longer does, neither do the older ones. */
+  const lastUndo = async (id: string) => {
+    const entry = undos.get(id)?.at(-1);
+    if (!entry) return null;
+    if (await problemWith(config.repo(id).path, entry)) { if (undos.get(id)?.at(-1) === entry) undos.delete(id); return null; }
+    return entry;
+  };
+  const confirm = (title: string, message: string, action: string): Confirm => ({ confirm: { title, message, action } });
+  const protectedIn = (id: string, names: string[]) => [...new Set(names)].filter((n) => config.repo(id).protected.includes(n));
+  /** Branches that cleaning up must leave alone: protected ones and those a merge sequence uses. */
+  const needed = (id: string) => [...new Set([...config.repo(id).protected, ...config.repo(id).sequences.flatMap((s) => s.steps.flatMap((x) => [x.from, x.into])).filter((r) => r.startsWith('refs/heads/')).map((r) => r.slice(11))])];
+  const listNames = (names: string[]) => names.map((n) => `“${n}”`).join(', ');
+
+  const askPush = (id: string, names: string[]) => {
+    const found = protectedIn(id, names);
+    return found.length ? confirm('Push to a protected branch?', `This sends your commits on ${listNames(found)} in ${config.repo(id).name} to the remote, where others will get them.`, 'Push') : null;
+  };
+  const showUndo = async (id: string) => {
+    if (busyRepos.has(config.repo(id).path)) return null; // an action is moving branches right now
+    const entry = await lastUndo(id);
+    return entry && { label: entry.label, branches: entry.changes.map((c) => c.name), keepsFiles: entry.keepFiles };
+  };
+  const unfinished = (id: string) => config.data.runs[id] && UNFINISHED.has(config.data.runs[id].status);
+  const activeRun = (id: string) => config.data.runs[id] ?? fail('NO_RUN', 'There is no unfinished sequence in this repo.');
+  const progress = (repoId: string) => (run: Run) => emit('progress', { repoId, run });
+  /** Keeps a run only while it still needs the user: to resolve, to read, or to push. */
+  const keepRun = (id: string, run: Run) => {
+    config.setRun(id, run.status === 'done' && !run.changed.length ? null : structuredClone(run));
+    return run;
+  };
+
+  /** Drops branches from a run once they are on the remote, however they got there. */
+  const forgetPushed = (id: string, branches: Branch[]) => {
+    const run = config.data.runs[id];
+    if (!run?.changed.length) return;
+    const waiting = run.changed.filter((n) => branches.some((b) => b.name === n && (b.ahead || !b.upstream || b.gone)));
+    if (waiting.length < run.changed.length) keepRun(id, { ...run, changed: waiting });
+  };
+
+  const asking = new Map<string, AbortController>();
+  const aiOptions = async (provider: ProviderId | 'none' = config.data.ai.provider) => {
+    const { models, baseURL } = config.data.ai;
+    if (provider === 'none' || !Object.hasOwn(PROVIDERS, provider)) return fail('AI_OFF', 'Choose an AI provider under Settings, AI first.');
+    return { provider, model: models[provider] || PROVIDERS[provider].model, baseURL, key: await keys.get(provider, provider === 'compatible' ? baseURL : undefined) };
+  };
+  /** Runs one AI request for a repo. A newer request, or Stop, ends the one before it. Reading only, so it doesn't hold up git actions. */
+  const withAi = async <T>(repoId: string, work: (generate: Generate) => Promise<T>) => {
+    asking.get(repoId)?.abort();
+    const stop = new AbortController();
+    asking.set(repoId, stop);
+    try {
+      const options = await aiOptions();
+      return await work((request) => providers.generate({ ...options, ...request, signal: stop.signal }));
+    } finally { if (asking.get(repoId) === stop) asking.delete(repoId); }
+  };
+
+  const toEntry = async (folder: string) => {
+    const top = path.normalize((await git(folder, ['rev-parse', '--show-toplevel'], { quiet: true })).stdout.trim());
+    const state = await read.readRepo(top);
+    if (state.state !== 'ok') return fail('NO_REPO', state.message ?? 'The folder was not found.');
+    const remote = state.remotes.includes('origin') ? 'origin' : state.remotes[0] ?? null;
+    const main = (remote && state.defaultBranches[remote]) || state.branches.find((b) => ['main', 'master'].includes(b.name))?.name;
+    return { path: top, name: path.basename(top), remote, protected: main ? [main] : [] };
+  };
+  const findChange = async (repoPath: string, file: string) =>
+    (await read.readRepo(repoPath)).changes?.find((c) => c.path === file) ?? fail('NO_FILE', 'That file no longer has changes.');
+  const choose = (changes: Change[], paths: string[], parts: Record<string, string[]> = {}): Picked[] => changes.filter((c) => paths.includes(c.path))
+    .map((c) => (Object.hasOwn(parts, c.path) ? { ...c, blocks: parts[c.path] } : c));
+  const findStash = async (repoPath: string, oid: string) =>
+    (await read.stashes(repoPath)).find((s) => s.oid === oid) ?? fail('STASH_MOVED', 'That stash no longer exists.');
+
+  const handlers: Handlers = {
+    // Board and settings
+    getConfig: () => config.data,
+    addWorkspace: ({ name }) => config.addWorkspace(name),
+    renameWorkspace: ({ workspaceId, name }) => config.renameWorkspace(workspaceId, name),
+    removeWorkspace: ({ workspaceId }) => config.removeWorkspace(workspaceId),
+    selectWorkspace: ({ workspaceId }) => config.selectWorkspace(workspaceId),
+    setPrefs: ({ prefs }) => { config.setPrefs(prefs); onPrefs(config.data.prefs); },
+    getInfo: async () => ({ version, git: (await git('.', ['--version'], { quiet: true })).stdout.replace('git version', '').trim(), settingsFile: config.file }),
+    openSettingsFolder: () => dialogs.openFolder(path.dirname(config.file)),
+    pickAndDiscover: async () => {
+      const folder = await dialogs.pickFolder('Choose a repo, or a folder that contains repos');
+      return folder ? { folder, found: await discover(folder) } : null;
+    },
+    addRepos: async ({ workspaceId, paths }) => {
+      for (const p of paths) config.addRepo(workspaceId, await toEntry(p));
+    },
+    removeRepo: ({ workspaceId, repoId }) => config.removeRepo(workspaceId, repoId),
+    moveRepo: ({ workspaceId, repoId, by }) => config.moveRepo(workspaceId, repoId, by),
+    updateRepo: ({ repoId, name, remote, protected: names }) => config.updateRepo(repoId, { name, remote, protected: names }),
+    locateRepo: async ({ repoId }) => {
+      const folder = await dialogs.pickFolder(`Where is ${config.repo(repoId).name} now?`);
+      if (folder) config.updateRepo(repoId, { path: (await toEntry(folder)).path });
+    },
+    openFolder: ({ repoId }) => dialogs.openFolder(config.repo(repoId).path),
+    openEditor: async ({ repoId, path: file }) => {
+      const repo = config.repo(repoId).path;
+      if (file !== undefined && (await findChange(repo, file)).kind === 'deleted') fail('NO_FILE', 'That file was deleted, so there is nothing to open.');
+      await dialogs.openEditor(config.data.prefs.editor, repo, file);
+    },
+    openTerminal: ({ repoId }) => dialogs.openTerminal(config.repo(repoId).path),
+    openPullRequest: async ({ repoId, from, into }) => {
+      const { path: repoPath, remote } = config.repo(repoId);
+      if (!remote) return fail('NO_REMOTE', 'This repo has no remote.');
+      if (from === into) fail('SAME', 'Choose two different branches.');
+      const refs = await read.readRefs(repoPath);
+      for (const name of [from, into]) if (!refs.some((r) => r.ref === `refs/remotes/${remote}/${name}`)) fail('NO_BRANCH', `“${name}” is not on the remote yet. Push it first.`);
+      const address = (await git(repoPath, ['remote', 'get-url', remote], { quiet: true })).stdout.trim();
+      await dialogs.openLink(pullRequestUrl(address, from, into) ?? fail('NO_HOST', 'Git Board knows the pull request pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.'));
+    },
+    copyText: ({ text }) => dialogs.copyText(String(text)),
+    notify: ({ title, body }) => { if (config.data.prefs.notify) dialogs.notify(String(title), String(body)); },
+    saveSequences: ({ repoId, sequences }) => config.updateRepo(repoId, { sequences }),
+    exportSettings: async () => {
+      const file = await dialogs.saveFile('git-board-settings.json');
+      if (file) fs.writeFileSync(file, config.exportText());
+      return !!file;
+    },
+    importSettings: async ({ confirmed }) => {
+      if (!confirmed && config.data.workspaces.length)
+        return confirm('Replace your settings?', 'Importing replaces all workspaces, repos and sequences on this board. Your repos on disk are not touched.', 'Choose file');
+      const file = await dialogs.openFile();
+      if (file) { config.importText(fs.readFileSync(file, 'utf8')); onPrefs(config.data.prefs); }
+      return !!file;
+    },
+
+    // Reading
+    readRepo: async ({ repoId }) => {
+      const repo = config.repo(repoId);
+      const state = await read.readRepo(repo.path);
+      if (state.state !== 'ok') return state;
+      forgetPushed(repoId, state.branches);
+      const previews = await Promise.all(repo.sequences.map((s) => sequence.preview(repo.path, s.steps)));
+      return { ...state, previews, run: config.data.runs[repoId] ?? null, undo: await showUndo(repoId) };
+    },
+    fileDiff: async ({ repoId, path: file }) => { const p = config.repo(repoId).path; return read.fileDiff(p, await findChange(p, file)); },
+    log: ({ repoId, ref, skip, notIn, search }) => read.log(config.repo(repoId).path, ref, { skip, notIn, search }),
+    history: ({ repoId, ref, side, skip, search }) => history(config.repo(repoId).path, ref, { side, skip, search }),
+    compare: ({ repoId, from, into }) => compare(config.repo(repoId).path, from, into),
+    compareDiff: ({ repoId, from, into, path: file, was }) => compareDiff(config.repo(repoId).path, from, into, file, was),
+    lastCommit: ({ repoId }) => actions.lastCommit(target(repoId)),
+    pushPreview: ({ repoId, branch }) => pushPreview(target(repoId), branch),
+    fileHistory: ({ repoId, path: file, skip }) => fileHistory(config.repo(repoId).path, file, skip),
+    listFiles: ({ repoId }) => listFiles(config.repo(repoId).path),
+    cleanupList: ({ repoId }) => finished(target(repoId), needed(repoId)),
+    myWork: ({ repoId, since }) => myWork(config.repo(repoId).path, since),
+    forecast: ({ repoId }) => { const r = config.repo(repoId); return Promise.all(r.sequences.map((s) => forecast(r.path, s.steps))); },
+    commitPlaces: ({ repoId, oid }) => places(target(repoId), checkOid(oid)),
+    commitDetail: ({ repoId, oid }) => read.commitDetail(config.repo(repoId).path, checkOid(oid)),
+    commitDiff: ({ repoId, oid, path: file, from }) => read.commitDiff(config.repo(repoId).path, checkOid(oid), file, from),
+    stashDiff: ({ repoId, oid }) => read.stashDiff(config.repo(repoId).path, { oid: checkOid(oid) }),
+
+    // Everyday actions
+    fetch: ({ repoId }) => act(repoId, actions.fetch),
+    pull: ({ repoId, branch }) => undoable(repoId, 'Pull', (r) => actions.pull(r, branch)),
+    pullAll: ({ repoId }) => undoable(repoId, 'Pull all branches', actions.pullAll),
+    push: ({ repoId, branch, confirmed }) => (!confirmed && askPush(repoId, [branch])) || act(repoId, (r) => actions.push(r, branch)),
+    switchTo: ({ repoId, branch, stashFirst }) => act(repoId, (r) => actions.switchTo(r, branch, { stashFirst })),
+    switchToRemote: ({ repoId, branch, stashFirst }) => act(repoId, (r) => actions.switchToRemote(r, branch, { stashFirst })),
+    createBranch: ({ repoId, name, from }) => act(repoId, (r) => actions.createBranch(r, name, from)),
+    deleteBranch: ({ repoId, branch, confirmed }) => confirmed ? undoable(repoId, 'Delete branch', (r) => actions.deleteBranch(r, branch))
+      : confirm(`Delete “${branch}”?`, 'This deletes the local branch only. Its copy on the remote stays.', 'Delete branch'),
+    deleteBranches: ({ repoId, branches }) => {
+      const keep = branches.filter((b) => needed(repoId).includes(b));
+      if (keep.length) fail('NEEDED', `${listNames(keep)} is protected or used in a merge sequence, so nothing was deleted.`);
+      return undoable(repoId, 'Clean up branches', (r) => deleteBranches(r, branches));
+    },
+    undo: async ({ repoId, confirmed }) => {
+      if (unfinished(repoId)) fail('UNFINISHED', 'A merge is still unfinished in this repo. Finish or stop it first.');
+      const entry = await lastUndo(repoId) ?? fail('NOTHING', 'There is nothing to undo any more. The branches have changed or were pushed since.');
+      const names = entry.changes.map((c) => c.name);
+      if (!confirmed) {
+        const deleted = entry.changes.every((c) => !c.after);
+        return confirm(`Undo “${entry.label}”?`, deleted ? `This brings back ${listNames(names)}.`
+          : entry.keepFiles ? `The commit is taken back from ${listNames(names)}. Its changes stay in your files as uncommitted changes.`
+            : `${listNames(names)} ${names.length > 1 ? 'go' : 'goes'} back to where ${names.length > 1 ? 'they were' : 'it was'}. Uncommitted changes are kept.`, 'Undo');
+      }
+      return act(repoId, async (r) => {
+        const done = await undo(r, entry);
+        undos.set(repoId, (undos.get(repoId) ?? []).filter((e) => e !== entry));
+        const run = config.data.runs[repoId];
+        if (run) { const changed = run.changed.filter((n) => !names.includes(n)); config.setRun(repoId, changed.length ? { ...run, changed } : null); }
+        return done;
+      });
+    },
+    fixLastCommit: ({ repoId, oid, paths, message, parts }) => undoable(repoId, 'Fix last commit', async (r) =>
+      actions.fixLastCommit(r, oid, choose((await read.readRepo(r.path)).changes ?? [], paths, parts), message), true),
+    commit: ({ repoId, paths, message, parts }) => undoable(repoId, 'Commit', async (r) => {
+      const { changes = [], operation } = await read.readRepo(r.path);
+      if (operation === 'merge') fail('BUSY', 'A merge is in progress. Finish or stop it before committing.');
+      return actions.commit(r, choose(changes, paths, parts), message);
+    }, true),
+    stashSave: ({ repoId, message }) => act(repoId, (r) => actions.stashSave(r, message)),
+    stashApply: ({ repoId, oid }) => act(repoId, async (r) => actions.stashApply(r, await findStash(r.path, oid))),
+    stashPop: ({ repoId, oid }) => act(repoId, async (r) => actions.stashPop(r, await findStash(r.path, oid))),
+    stashDrop: ({ repoId, oid, confirmed }) => confirmed ? act(repoId, async (r) => actions.stashDrop(r, await findStash(r.path, oid)))
+      : confirm('Delete this stash?', 'The changes saved in it will be lost.', 'Delete stash'),
+
+    // AI. Suggestions never change anything; only applyFix writes, and only what the user approved.
+    getAi: () => ({
+      ...config.data.ai,
+      providers: PROVIDER_IDS.map((id) => ({ id, name: PROVIDERS[id].name, model: PROVIDERS[id].model })),
+      hasKey: { claude: keys.has('claude'), openai: keys.has('openai'), google: keys.has('google'), compatible: keys.has('compatible', config.data.ai.baseURL) },
+    }),
+    setAi: (fields) => { config.setAi(fields); },
+    setAiKey: ({ provider, key }) => {
+      if (!Object.hasOwn(PROVIDERS, provider)) fail('AI_OFF', 'Unknown AI provider.');
+      return keys.set(provider, key, provider === 'compatible' ? config.data.ai.baseURL : undefined);
+    },
+    aiModels: async ({ provider }) => providers.listModels(await aiOptions(provider)),
+    stopAi: ({ repoId }) => { asking.get(repoId)?.abort(); },
+    suggestCommit: ({ repoId, paths, notes }) => withAi(repoId, async (generate) => {
+      const { path: repoPath } = config.repo(repoId);
+      const changes = ((await read.readRepo(repoPath)).changes ?? []).filter((c) => paths.includes(c.path));
+      return assist.commitMessage({ repoPath, changes, notes, generate });
+    }),
+    releaseNotes: ({ repoId, from, into }) => withAi(repoId, (generate) => assist.releaseNotes({ repoPath: config.repo(repoId).path, from, into, generate })),
+    suggestFix: ({ repoId, path: file }) => withAi(repoId, (generate) => assist.suggestFix({ repoPath: config.repo(repoId).path, file, generate })),
+    applyFix: ({ repoId, path: file, stamp, texts }) => act(repoId, async (r) => {
+      await assist.applyFix({ repoPath: r.path, file, stamp, texts });
+      return sequence.markResolved(r, [file]);
+    }),
+
+    bringCommit: ({ repoId, oid, branch, confirmed }) => {
+      checkOid(oid);
+      if (!confirmed && protectedIn(repoId, [branch]).length) return confirm('Change a protected branch?', `This adds the commit to “${branch}” in ${config.repo(repoId).name}. Nothing is pushed.`, 'Bring it here');
+      return undoable(repoId, 'Bring commit', (r) => bring(r, oid, branch));
+    },
+
+    // Merging
+    runSequence: ({ repoId, steps, skipFetch, confirmed }) => {
+      const blocked = () => { if (unfinished(repoId)) fail('UNFINISHED', 'A merge is still unfinished in this repo. Finish or stop it first.'); };
+      blocked();
+      const found = protectedIn(repoId, (steps ?? []).filter((s) => !s.off).map((s) => sequence.short(s.into)));
+      if (!confirmed && found.length) return confirm('Merge into a protected branch?', `This merges into ${listNames(found)} in ${config.repo(repoId).name}. Nothing is pushed.`, 'Merge');
+      return undoable(repoId, 'Merge', async (r) => {
+        blocked();
+        const earlier = config.data.runs[repoId]?.changed ?? [];
+        const run = await sequence.run(r, steps, { skipFetch, onProgress: progress(repoId) });
+        run.changed = [...new Set([...earlier, ...run.changed])];
+        return keepRun(repoId, run);
+      });
+    },
+    resolve: ({ repoId, stashFirst }) => undoable(repoId, 'Merge', async (r) => keepRun(repoId, await sequence.resolve(r, activeRun(repoId), { stashFirst }))),
+    markResolved: ({ repoId, paths, force }) => act(repoId, (r) => sequence.markResolved(r, paths, { force })),
+    startOver: ({ repoId, path: file, confirmed }) => confirmed ? act(repoId, async (r) => {
+      if ((await findChange(r.path, file)).kind !== 'conflict') fail('NO_FILE', 'That file has no conflict any more.');
+      const done = await startOver(r, file);
+      const run = config.data.runs[repoId];
+      if (run?.remembered) config.setRun(repoId, { ...run, remembered: run.remembered.filter((f) => f !== file) });
+      return done;
+    }) : confirm('Start this file over?', `The conflict in “${file}” comes back, and the remembered fix is forgotten. Anything you changed in the file since is lost.`, 'Start over'),
+    continueRun: ({ repoId }) => undoable(repoId, 'Merge', async (r) =>
+      keepRun(repoId, await sequence.continueRun(r, structuredClone(activeRun(repoId)), { onProgress: progress(repoId) }))),
+    abortRun: ({ repoId }) => act(repoId, async (r) => keepRun(repoId, await sequence.abort(r, structuredClone(activeRun(repoId))))),
+    dismissRun: ({ repoId }) => { if (unfinished(repoId)) fail('UNFINISHED', 'Finish or stop the merge first.'); config.setRun(repoId, null); },
+    finishMerge: ({ repoId }) => undoable(repoId, 'Merge', sequence.finishMerge),
+    abortMerge: ({ repoId, confirmed }) => confirmed ? act(repoId, sequence.abortMerge)
+      : confirm('Stop this merge?', 'The branch goes back to how it was before the merge. Conflict fixes made so far are lost.', 'Stop merge'),
+    pushMerged: ({ repoId, confirmed }) => {
+      const names = activeRun(repoId).changed;
+      return (!confirmed && askPush(repoId, names)) || act(repoId, async (r) => {
+        const pushed = [];
+        for (const name of [...names]) {
+          await actions.push(r, name);
+          pushed.push(name);
+          const run = structuredClone(activeRun(repoId));
+          run.changed = run.changed.filter((n) => n !== name);
+          keepRun(repoId, run);
+        }
+        return { status: 'pushed', pushed };
+      });
+    },
+  };
+
+  return async (name: string, args?: object): Promise<Answer> => {
+    try {
+      if (!Object.hasOwn(handlers, name)) fail('UNKNOWN', `Unknown action: ${name}`);
+      // The window's own calls are checked when compiling. What arrives here is only checked by each action.
+      const handler = handlers[name as ApiName] as (args: object) => unknown;
+      return { ok: true, value: await handler(args ?? {}) };
+    } catch (e) {
+      return { ok: false, error: { code: e instanceof GitError ? e.code : 'ERROR', message: messageOf(e) } };
+    }
+  };
+};
+const checkOid = (oid: string) => (/^[0-9a-f]{40,64}$/.test(oid) ? oid : fail('BAD_ID', 'That is not a commit.'));
+
+export { createApi };
