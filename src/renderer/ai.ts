@@ -97,7 +97,7 @@ export const aiPage = (page: HTMLElement): Child[] => {
   return [pick,
     provider === 'compatible' && h('label', { class: 'field' }, 'Server address', h('input', { type: 'text', spellcheck: 'false', value: baseURL, onchange: (e) => save({ baseURL: e.target.value }) })),
     h('div', { class: 'setting' }, h('label', { class: 'field' }, provider === 'openai' || provider === 'google' ? 'API key' : 'API key (optional)', key),
-      h('small', {}, 'Encrypted by Windows and kept on this computer. It is not part of exported settings.'),
+      h('small', {}, 'Encrypted by your system and kept on this computer. It is not part of exported settings.'),
       h('div', { class: 'row' }, button('Save key', () => { if (key.value.trim()) saveKey(key.value); else toast('Paste a key first.', 'error'); }), hasKey[provider] && button('Remove key', () => saveKey(''), { class: 'danger-text' }))),
     h('div', { class: 'setting' }, h('label', { class: 'field' }, 'Model', model), known, info.model && h('small', {}, `Leave empty to use ${info.model}.`), h('div', { class: 'row' }, check, state)),
     h('div', { class: 'setting' }, h('b', {}, 'What is sent'),

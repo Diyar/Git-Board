@@ -161,7 +161,7 @@ export interface Api {
   /** Opens the git host's page for a new pull request. Both are branch names on the repo's remote. */
   openPullRequest: Action<Repo & { from: string; into: string }, void>;
   copyText: Action<{ text: string }, void>;
-  /** Shows a Windows notification, if the user wants those. */
+  /** Shows a system notification, if the user wants those. */
   notify: Action<{ title: string; body: string }, void>;
   saveSequences: Action<Repo & { sequences: (Omit<Sequence, 'id'> & { id?: string })[] }, RepoConfig>;
   exportSettings: Action<{}, boolean>;

@@ -1,4 +1,4 @@
-import { h, button, openDialog, askText, ask, asError, toast, openMenu, replaceKeeping } from './ui.js';
+import { h, button, os, openDialog, askText, ask, asError, toast, openMenu, replaceKeeping } from './ui.js';
 import { store, onChange, redrawAll, loadConfig, api, report, act, merge, describeRun, workspace, repoIds, shownIds, selectedIds, refresh, refreshAll, switchBranch, pulled, tell } from './store.js';
 import { column } from './column.js';
 import { showToday, todayView } from './today.js';
@@ -154,7 +154,7 @@ function drawTop() {
       store.config.workspaces.length > 0 && button('Today', () => { showToday(!store.today); if (store.today) autoFetch(); }, { class: 'i-today', 'data-key': 'today', 'aria-pressed': String(store.today), title: 'What needs you, in every workspace' }),
       store.config.workspaces.length > 0 && h('select', { 'aria-label': 'Workspace', 'data-key': 'ws', value: ws?.id, onchange: (e) => { store.today = false; store.unselected.clear(); update('selectWorkspace', { workspaceId: e.target.value }); } }, store.config.workspaces.map((w) => h('option', { value: w.id }, w.name))),
       button('⋯', workspaceMenu, { class: 'quiet more', 'aria-label': 'Workspace actions', 'data-key': 'ws-menu' }),
-      button('Add repos', addRepos, { 'data-key': 'add' }), h('span', { class: 'grow' }), store.config.workspaces.length > 0 && button('Search', search, { class: 'quiet i-search', 'data-key': 'search-all', title: 'Search branches and actions (Ctrl+K)' }), button('Settings', () => openSettings(), { class: 'quiet i-settings', 'data-key': 'settings' })),
+      button('Add repos', addRepos, { 'data-key': 'add' }), h('span', { class: 'grow' }), store.config.workspaces.length > 0 && button('Search', search, { class: 'quiet i-search', 'data-key': 'search-all', title: 'Search branches and actions (' + (os === 'mac' ? '⌘K' : 'Ctrl+K') + ')' }), button('Settings', () => openSettings(), { class: 'quiet i-settings', 'data-key': 'settings' })),
     ...(store.today ? [h('div', { class: 'row bulk' }, h('span', { class: 'soft' }, 'What needs you, in every workspace'), button('Fetch all repos', fetchAll, { class: 'i-fetch', 'data-key': 'fetch-all' }), button('My work', showMyWork, { class: 'i-work', 'data-key': 'my-work', title: 'Your commits in every repo, by day' }))] : ids.length ? [h('div', { class: 'row bulk' }, h('span', { class: 'soft' }, `${chosen.length} of ${ids.length} repos selected`),
       action('Update everything', updateEverything, 'b0', 'i-update'), action('Commit', commitTogether, 'b7', 'i-commit'), action('Fetch', bulk.fetch, 'b1', 'i-fetch'), action('Pull', bulk.pull, 'b2', 'i-pull'), action('Push', bulk.push, 'b3', 'i-push'), action('Switch branch', bulk.switchTo, 'b4', 'i-switch'), action('New branch', bulk.newBranch, 'b5', 'i-branch'), action('Run sequence', bulk.sequence, 'b6', 'i-run'))] : []));
 }

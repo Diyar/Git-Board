@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { makeRemoteSetup, code, commit, sh, testApi, write } from './helpers';
 import { pullRequestUrl } from '../src/main/pull-request';
-import { findEditor } from '../src/main/open';
+import { findEditor, findUnixEditor } from '../src/main/open';
 import { myWork } from '../src/main/git/my-work';
 
 test('pull request pages of the known hosts, from any kind of address, without the user name or password', () => {
@@ -25,18 +25,28 @@ test('the pull request page opens only for branches that are on the remote', asy
   assert.equal(await refused('openPullRequest', { ...ask, from: 'local-only' }), 'NO_BRANCH'); assert.equal(await refused('openPullRequest', { ...ask, into: 'dev' }), 'SAME');
   await ok('openPullRequest', ask); assert.deepEqual(opened, ['https://github.com/o/r/compare/main...dev?expand=1']);
 });
-test('finds the editor beside its command on the PATH, or where it is usually installed', () => {
+const windowsOnly = { skip: process.platform !== 'win32' && 'uses Windows paths' };
+test('finds the editor beside its command on the PATH, or where it is usually installed', windowsOnly, () => {
   const bin = path.join('D:', 'Tools', 'VS', 'bin'); const has = (...files: string[]) => ({ exists: (f: string) => files.includes(f) });
   assert.equal(findEditor('vscode', { PATH: bin }, has(path.join(bin, 'code.cmd'), path.join('D:', 'Tools', 'VS', 'Code.exe'))), path.join('D:', 'Tools', 'VS', 'Code.exe'));
   const local = path.join('C:', 'L'); const env = { LOCALAPPDATA: local };
   for (const exe of [path.join(local, 'Programs', 'cursor', 'Cursor.exe'), path.join(local, 'Programs', 'cursor', 'Grok Build.exe'), path.join(local, 'Programs', 'Grok Build', 'Grok Build.exe')]) assert.equal(findEditor('cursor', env, has(exe)), exe);
   assert.equal(findEditor('vscode', env, has(path.join(local, 'Programs', 'cursor', 'Cursor.exe'))), null);
 });
-test('an editor under an unknown name is found through its Start Menu entry, but the grok terminal command is not taken for it', () => {
+test('an editor under an unknown name is found through its Start Menu entry, but the grok terminal command is not taken for it', windowsOnly, () => {
   const menu = path.join('C:', 'R', 'Microsoft', 'Windows', 'Start Menu', 'Programs'); const link = path.join(menu, 'Grok Build', 'Grok Build.lnk'); const exe = path.join('C:', 'New Place', 'Whatever.exe');
   const find = (target: string | null, ...files: string[]) => findEditor('cursor', { APPDATA: path.join('C:', 'R'), PATH: path.join('C:', 'bin') }, { exists: (f) => files.includes(f), targetOf: () => target });
   assert.equal(find(exe, link, exe), exe); assert.equal(find(exe, link), null); assert.equal(find(null, link), null);
   assert.equal(find(null, path.join('C:', 'bin', 'grok.exe'), path.join('C:', 'bin', 'grok.cmd')), null);
+});
+test('outside Windows the editor is found in its Mac app or on the PATH, never relative to a repo', () => {
+  const find = (editor: 'vscode' | 'cursor', mac: boolean, ...files: string[]) => findUnixEditor(editor, { HOME: '/home/me', PATH: '.:bin:/opt/tools' }, mac, (f) => files.includes(f));
+  const app = (name: string, command: string) => `/home/me/Applications/${name}.app/Contents/Resources/app/bin/${command}`;
+  assert.equal(find('vscode', true, app('Visual Studio Code', 'code'), '/opt/tools/code'), app('Visual Studio Code', 'code'));
+  assert.equal(find('cursor', true, app('Cursor', 'cursor')), app('Cursor', 'cursor'));
+  assert.equal(find('vscode', false, app('Visual Studio Code', 'code'), '/opt/tools/code'), '/opt/tools/code');
+  assert.equal(find('vscode', false, '/snap/bin/code'), '/snap/bin/code');
+  assert.equal(find('vscode', false, './code', 'bin/code'), null);
 });
 test('only files with changes can be opened, and notifications follow the setting', async () => {
   const { repo } = makeRemoteSetup(); write(repo, 'n', '1'); sh(repo, 'rm', '-q', 'base.txt'); const seen: unknown[] = [];

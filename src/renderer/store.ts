@@ -122,7 +122,7 @@ export const refresh = async (id: string) => {
   redraw(id);
   lookAhead(id, state, turn);
 };
-/** A Windows notification for when the board isn't in front. The main process checks the setting. */
+/** A system notification for when the board isn't in front. The main process checks the setting. */
 export const tell = (title: string, body: string) => { if (!document.hasFocus()) window.board.call('notify', { title, body }); };
 /** Works out expected conflicts after the board is already up to date, because trial merges take a moment. */
 const lookAhead = async (id: string, state: RepoState, turn: number) => {

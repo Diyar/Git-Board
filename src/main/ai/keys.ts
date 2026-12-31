@@ -28,14 +28,14 @@ class KeyStore {
     const entry = this.saved(provider, address);
     if (!entry) return null;
     try { return await this.cipher.decrypt(Buffer.from(entry.key, 'base64')); } catch (e) {
-      return fail('AI_KEY', `Windows could not unlock the saved key (${messageOf(e)}). Save it again under Settings, AI.`);
+      return fail('AI_KEY', `Your system could not unlock the saved key (${messageOf(e)}). Save it again under Settings, AI.`);
     }
   }
   async set(provider: ProviderId, key: string, address?: string) {
     const clean = String(key ?? '').trim();
     if (!clean) delete this.data[provider];
     else {
-      if (!(await this.cipher.available())) fail('AI_KEY', 'Windows could not encrypt the key, so it was not saved.');
+      if (!(await this.cipher.available())) fail('AI_KEY', 'Your system could not encrypt the key, so it was not saved. On Linux this needs a keyring, such as GNOME Keyring or KWallet.');
       this.data[provider] = { key: (await this.cipher.encrypt(clean)).toString('base64'), ...(address !== undefined && { origin: originOf(address) }) };
     }
     fs.mkdirSync(path.dirname(this.file), { recursive: true });

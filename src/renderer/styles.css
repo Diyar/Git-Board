@@ -73,7 +73,7 @@ textarea { width: 100%; resize: vertical; }
 /* On the tinted window background the usual button fill would disappear. */
 #top { --fill: light-dark(#ffffff, var(--d-fill, #304055)); --fill-hover: light-dark(#eaf1f8, var(--d-fill-hover, #3a4c64)); padding: 0 16px 10px; display: grid; gap: 8px; }
 /* The header doubles as the title bar: empty space drags the window, and the right side leaves room for the window buttons. */
-.titlebar { min-height: 48px; flex-wrap: nowrap; app-region: drag; margin-right: max(0px, 100vw - env(titlebar-area-width, 100vw)); }
+.titlebar { min-height: 48px; flex-wrap: nowrap; app-region: drag; margin-left: env(titlebar-area-x, 0px); margin-right: max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)); }
 .titlebar > :is(button, select), dialog, .menu { app-region: no-drag; }
 /* A drag area swallows clicks, so it steps aside while something is waiting for an outside click. */
 body:has(.menu, dialog, select:open) .titlebar { app-region: no-drag; }

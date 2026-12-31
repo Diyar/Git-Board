@@ -3,7 +3,7 @@
   "productName": "Git Board",
   "version": "0.1.0",
   "private": true,
-  "description": "One screen for the branches of all your projects",
+  "description": "See and manage the branches of all your git repos in one window",
   "main": "out/src/main/main.js",
   "scripts": {
     "compile": "tsc -b",
@@ -11,6 +11,8 @@
     "dev": "node scripts/dev.mts",
     "prod": "npm run compile && electron .",
     "build": "node scripts/build.mts",
+    "dist": "npm run compile && electron-builder --publish never",
+    "demo": "npm run compile && node scripts/demo.mts",
     "shortcut": "npm run compile && powershell -NoProfile -ExecutionPolicy Bypass -File scripts/create-shortcut.ps1",
     "test": "npm run compile && node --test \"out/test/*.test.js\""
   },
@@ -33,12 +35,66 @@
       "output": "dist"
     },
     "win": {
-      "icon": "assets/icon.ico"
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "artifactName": "Git-Board-${version}-${os}-${arch}.${ext}",
+    "nsis": {
+      "buildUniversalInstaller": false
+    },
+    "mac": {
+      "icon": "assets/icon.png",
+      "category": "public.app-category.developer-tools",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Development",
+      "maintainer": "Diyar <Diyar@users.noreply.github.com>",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
     }
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@google/genai": "^3.12.0",
     "openai": "^7.82.1"
+  },
+  "homepage": "https://github.com/Diyar/Git-Board",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Diyar/Git-Board.git"
   }
 }

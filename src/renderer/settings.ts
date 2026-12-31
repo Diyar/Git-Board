@@ -1,4 +1,4 @@
-import { h, button, asError, openDialog, toast, type Child } from './ui.js';
+import { h, button, os, asError, openDialog, toast, type Child } from './ui.js';
 import { store, api, report, loadConfig, refreshAll } from './store.js';
 import { aiPage } from './ai.js';
 import type { ApiArgs, ApiName, ApiValue, Prefs } from '../shared/types.js';
@@ -22,7 +22,7 @@ const toggle = (key: 'tray' | 'startup', title: string, text: string) => h('labe
 
 const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) => Child[]> = {
   Appearance: () => [
-    choice('Theme', 'theme', [['system', 'Same as Windows'], ['light', 'Light'], ['dark', 'Dark']]),
+    choice('Theme', 'theme', [['system', 'Same as system'], ['light', 'Light'], ['dark', 'Dark']]),
     choice('Dark mode background', 'dark', [['black', 'Black'], ['grey', 'Grey'], ['blue', 'Blue']]),
     choice('Dark mode accent', 'darkAccent', [['yellow', 'Yellow'], ['blue', 'Blue'], ['teal', 'Teal'], ['violet', 'Violet'], ['graphite', 'Graphite']], { swatch: true }),
     choice('Light mode accent', 'accent', [['blue', 'Blue'], ['teal', 'Teal'], ['violet', 'Violet'], ['graphite', 'Graphite']], { swatch: true }),
@@ -30,8 +30,8 @@ const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) 
     choice('Spacing', 'density', [['comfortable', 'Comfortable'], ['compact', 'Compact']], { hint: 'Compact fits more branches on the screen.' }),
   ],
   General: () => [
-    toggle('tray', 'Keep running beside the clock', 'Closing the window hides it, and Git Board goes on checking for new commits. To close it for real, right-click its icon beside the clock and choose Quit.'),
-    toggle('startup', 'Start with Windows', 'Starts hidden beside the clock when that is turned on above.'),
+    toggle('tray', os === 'mac' ? 'Keep running in the menu bar' : 'Keep running beside the clock', `Closing the window hides it, and Git Board goes on checking for new commits. To close it for real, ${os === 'mac' ? 'click its icon in the menu bar' : 'right-click its icon beside the clock'} and choose Quit.${os === 'linux' ? ' If your desktop shows no such icons, start Git Board again to bring the window back.' : ''}`),
+    os !== 'linux' && toggle('startup', os === 'mac' ? 'Open at login' : 'Start with Windows', 'Starts hidden when the setting above is on.'),
     choice('Before pushing, show what goes out', 'pushReview', [['always', 'Every time'], ['problems', 'Only problems']], { hint: 'Problems are conflict markers, what looks like passwords or keys, and commits you have not pulled yet.' }),
   ],
   Fetching: () => {
@@ -41,7 +41,7 @@ const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) 
       h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Fetch automatically'), h('small', {}, 'Checks the remotes of the open workspace for new commits. Your branches and files are not changed.')),
         h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs.autoFetch, onchange: (e) => { often.disabled = !e.target.checked; save({ autoFetch: e.target.checked }); } })),
       often,
-      h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Notify me'), h('small', {}, 'A Windows notification when automatic fetching finds new commits for one of your branches, or when a merge sequence is newly expected to conflict. Only while Git Board is running and another window is in front.')),
+      h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Notify me'), h('small', {}, 'A notification when automatic fetching finds new commits for one of your branches, or when a merge sequence is newly expected to conflict. Only while Git Board is running and another window is in front.')),
         h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs.notify, onchange: (e) => save({ notify: e.target.checked }) })),
     ];
   },

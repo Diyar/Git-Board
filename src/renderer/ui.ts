@@ -16,6 +16,9 @@ export interface Props<T = HTMLElement> {
   onpointerdown?: On<PointerEvent, T>;
 }
 
+/** The system the window runs on, for the few texts that differ. */
+export const os = /Windows/.test(navigator.userAgent) ? 'windows' : /Mac/.test(navigator.userAgent) ? 'mac' : 'linux';
+
 /** Builds an element. Text always goes in as text, so git content can never become markup. */
 export const h = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Props<HTMLElementTagNameMap[K]> | null = {}, ...children: Child[]): HTMLElementTagNameMap[K] => {
   const el = document.createElement(tag);

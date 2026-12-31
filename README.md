@@ -1,24 +1,54 @@
+<div align="center">
+
+<img src="assets/icon.svg" width="88" alt="">
+
 # Git Board
 
-One window for the branches of several git repos: see what is ahead or behind, and fetch, pull, push, switch, commit, stash, branch and merge without leaving it.
+**See and manage the branches of all your git repos in one window.**
 
-## Start
+[![Build](https://github.com/Diyar/Git-Board/actions/workflows/release.yml/badge.svg)](https://github.com/Diyar/Git-Board/actions/workflows/release.yml)
+[![Release](https://img.shields.io/github/v/release/Diyar/Git-Board)](https://github.com/Diyar/Git-Board/releases/latest)
 
-    npm install
-    npm start
+[Download](#download) · [Features](#features) · [How a merge sequence works](#how-a-merge-sequence-works) · [Development](#development)
 
-| Command | What it does |
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/board-dark.png">
+  <img src="docs/board.png" alt="Three repos side by side: a diff ready to commit, a branch graph, and a merge sequence that expects a conflict in one file">
+</picture>
+
+When a product lives in several repos, keeping their branches in step takes a lot of windows and a lot of typing. Git Board puts the repos side by side. You see what is ahead, behind or about to conflict, and act on one repo or on all of them at once.
+
+- **All repos at once.** Fetch, pull, push, commit, switch or branch in every ticked repo with one click.
+- **Merges you repeat, saved.** A merge sequence brings `develop` into each feature branch, in order, without switching to them.
+- **Conflicts before they happen.** Git Board tries the merges in the background and names the files that would conflict.
+- **Careful by design.** It never force pushes, hard resets or discards changes, and most actions can be undone.
+- **Yours alone.** No account and no server. It uses the git and the credentials you already have.
+
+**Today** gathers what needs you from every workspace:
+
+<img src="docs/today.png" width="760" alt="The Today view, listing merges, commits to pull or push, and uncommitted files for each repo">
+
+## Download
+
+Get the file for your system from the [latest release](https://github.com/Diyar/Git-Board/releases/latest). You also need [git](https://git-scm.com/downloads) 2.38 or newer.
+
+| System | File |
 |---|---|
-| `npm run dev` | For changing the app: own settings (`Git Board Dev`), developer tools open, compiles and reloads when the code changes |
-| `npm run prod` | Your normal board. `npm start` does the same |
-| `npm run build` | Quit Git Board first. Makes `dist/win-unpacked`, a folder with `Git Board.exe` that runs without Node. Copy the whole folder to use it elsewhere. Same settings as `prod` |
-| `npm test` | Checks the types and tests the git engine |
-| `npm run compile` | Only checks the types and compiles to `out`. The commands above do this first |
-| `npm run shortcut` | Puts a shortcut on the desktop: to the built app, or to `prod` when nothing was built yet |
+| Windows | `win-x64.exe`, or `win-arm64.exe` for ARM computers |
+| macOS | `mac-arm64.dmg` for Apple silicon, `mac-x64.dmg` for Intel |
+| Linux | `.AppImage` for any distribution, `.deb` for Debian and Ubuntu |
 
-Needs Node 22.18 or newer and git 2.38 or newer. After changing the code, run `npm run build` again if the desktop shortcut starts the built app.
+The installers are not signed with a paid certificate, so your system warns the first time:
 
-## Ideas
+- **Windows:** choose More info, then Run anyway.
+- **macOS:** try to open the app once, then choose Open Anyway under System Settings, Privacy & Security.
+- **Linux:** make the AppImage executable with `chmod +x`.
+
+Git Board is built and used on Windows. The macOS and Linux versions are newer and less tested.
+
+## Features
 
 - **Workspace:** a group of repos shown side by side. A repo can be in several.
 - **Selected repos:** the top row of buttons acts on every ticked repo and reports each result. Repos an action doesn't fit are skipped.
@@ -37,11 +67,11 @@ Needs Node 22.18 or newer and git 2.38 or newer. After changing the code, run `n
 - **Remembered conflict fixes:** a conflict you resolved before is filled in the same way next time and stays marked as a conflict until you have checked it. Start over brings the conflict back and forgets the fix. This uses git's own `rerere`, which keeps its notes in the repo's `.git/rr-cache`; once that folder exists, git also uses it on the command line. Set `rerere.enabled` to `false` in a repo to turn it off.
 - **File history:** in a repo's `⋯` menu, and above the diff of a file. Follows the file through renames.
 - **Release notes:** in Compare branches. A list of the commits to edit and copy, which AI can rewrite for users.
-- **Search:** `Ctrl+K` finds branches, repos and actions by a few letters.
-- **Beside the clock:** closing the window keeps Git Board running, so it can notify you. Quit from the icon's right-click menu. Turn this off, or start with Windows, under Settings, General.
+- **Search:** `Ctrl+K` (`⌘K` on a Mac) finds branches, repos and actions by a few letters.
+- **Beside the clock:** closing the window keeps Git Board running, so it can notify you. Quit from the icon's right-click menu. Turn this off, or start Git Board when you sign in (Windows and macOS), under Settings, General.
 - **Fix last commit:** under Changes. Changes its message or adds files, only while no other branch or remote has it.
 - **Clean up:** under Branches. Lists local branches whose commits are all in another branch, or whose remote copy was deleted, and deletes the ones you tick.
-- **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code or Grok Build (formerly Cursor), chosen under Settings, Editor. Windows only.
+- **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code or Grok Build (formerly Cursor), chosen under Settings, Editor.
 - **Notifications:** new commits found by automatic fetching, and newly expected conflicts, while another window is in front. Covers the open workspace, or every repo while Today is open. Turn off under Settings, Fetching.
 - **My work:** under Today. Your own commits in every repo by day, ready to copy as text. Found by the email address git uses in each repo.
 - **Today:** what needs you across all workspaces: merges, conflicts, branches to pull or push, uncommitted files and old stashes.
@@ -65,7 +95,7 @@ Off until you choose a provider under Settings, AI: Claude, OpenAI, Google Gemin
 - **Fix with AI** suggests a result for each conflict in a file. Only the conflict blocks can change; you review and edit them before anything is written, and the merge is only committed when you continue it.
 - **Write with AI** in Release notes sends the commit messages of the comparison, not the code.
 - Data is sent only when you click one of these. Files that usually hold secrets (`src/main/ai/privacy.ts`) are never sent, and values that look like passwords are masked.
-- Keys are encrypted by the operating system in `ai-keys.json` beside the settings, and are never part of an export.
+- Keys are encrypted by the operating system (on Linux this needs a keyring) in `ai-keys.json` beside the settings, and are never part of an export.
 
 ## What it never does
 
@@ -73,13 +103,33 @@ Force push, hard reset, discard changes, rebase, delete remote branches, or dele
 
 ## Settings
 
-Stored in `%APPDATA%\Git Board\settings.json`. The Settings button covers appearance (theme, accent colour, text size, spacing), running in the background, the look before a push, automatic fetching and notifications, the editor, and export and import. Git uses its own credential manager; no git passwords are stored.
+Stored in `settings.json`, in `%APPDATA%\Git Board` on Windows, `~/Library/Application Support/Git Board` on macOS and `~/.config/Git Board` on Linux. The Settings button covers appearance (theme, accent colour, text size, spacing), running in the background, the look before a push, automatic fetching and notifications, the editor, and export and import. Git uses its own credential manager; no git passwords are stored.
 
-## Tests
+## Development
+
+    npm install
+    npm start
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | For changing the app: own settings (`Git Board Dev`), developer tools open, compiles and reloads when the code changes |
+| `npm run prod` | Your normal board. `npm start` does the same |
+| `npm run build` | Quit Git Board first. Windows only. Makes `dist/win-unpacked`, a folder with `Git Board.exe` that runs without Node. Copy the whole folder to use it elsewhere. Same settings as `prod` |
+| `npm run dist` | Makes the installers for the system you are on, in `dist` |
+| `npm run demo` | Opens the app on invented repos. With `-- --shots docs` it saves the pictures of this page |
+| `npm test` | Checks the types and tests the git engine |
+| `npm run compile` | Only checks the types and compiles to `out`. The commands above do this first |
+| `npm run shortcut` | Windows only. Puts a shortcut on the desktop: to the built app, or to `prod` when nothing was built yet |
+
+Needs Node 22.18 or newer and git 2.38 or newer. After changing the code, run `npm run build` again if the desktop shortcut starts the built app.
+
+To release, raise the version in `package.json`, add notes as `docs/releases/v<version>.md`, commit, and push a tag such as `v0.1.0`. GitHub then tests, builds and publishes it for every system.
+
+### Tests
 
 `npm test` runs the git engine against temporary repos. It does not touch your own repos or git settings.
 
-## Code
+### Code
 
 TypeScript in strict mode, compiled by `tsc` to `out`.
 

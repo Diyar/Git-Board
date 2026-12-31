@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, ipcMain, dialog, nativeTheme, safeStorage, shell, session } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, nativeImage, ipcMain, dialog, nativeTheme, safeStorage, shell, session } from 'electron';
 import { Config } from './config';
 import { createApi } from './api';
 import { openEditor, openTerminal } from './open';
@@ -20,6 +20,10 @@ else if (isDev) app.setPath('userData', path.join(app.getPath('appData'), 'Git B
 // Compiled files are in out/src/main. Pages, styles and pictures are used from where they are.
 const root = path.join(__dirname, '../../..');
 const page = path.join(root, 'src/renderer');
+const windows = process.platform === 'win32';
+const mac = process.platform === 'darwin';
+// Apps opened from the Dock don't get the shell's PATH, so git and its credential helpers from Homebrew would not be found.
+if (mac) process.env.PATH = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':');
 const automated = !!process.env.GIT_BOARD_DATA;
 const identity = identityOf({ exe: process.execPath, root, packaged: app.isPackaged, dev: isDev });
 let win: BrowserWindow | null = null;
@@ -47,7 +51,7 @@ const dialogs: Dialogs = {
   },
 };
 
-// The app's header is the title bar. Windows still draws its own buttons over it, so snap layouts keep working.
+// The app's header is the title bar. The system still draws its own window buttons over it, so snap layouts keep working.
 const TITLE_BAR = 48;
 const titleBar = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#e4eaf2' : '#1a2738', height: TITLE_BAR });
 
@@ -55,31 +59,31 @@ const titleBar = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUse
 let tray: Tray | null = null;
 let quitting = false;
 let startHidden = false;
-const showWindow = () => { startHidden = false; if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+const showWindow = () => { startHidden = false; if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
 const useTray = (on: boolean) => {
   if (!on || isDev) { tray?.destroy(); tray = null; if (win && !win.isVisible() && !startHidden) win.show(); return; }
   if (tray) return;
-  tray = new Tray(path.join(root, 'assets/icon.ico'));
+  tray = new Tray(windows ? path.join(root, 'assets/icon.ico') : nativeImage.createFromPath(path.join(root, 'assets/icon.png')).resize({ width: mac ? 18 : 24 }));
   tray.setToolTip(title);
   tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Git Board', click: showWindow }, { type: 'separator' }, { label: 'Quit', click: () => app.quit() }]));
-  tray.on('click', showWindow);
+  if (!mac) tray.on('click', showWindow); // on a Mac a click opens the menu
 };
-/** Automated checks and dev mode must not change what Windows starts. */
+/** Automated checks and dev mode must not change what the system starts. Electron can't do this on Linux. */
 const useStartup = (on: boolean) => {
-  if (isDev || automated) return;
+  if (isDev || automated || !(windows || mac)) return;
   app.setLoginItemSettings({ openAtLogin: on, name: 'Git Board', path: process.execPath, args: [...(app.isPackaged ? [] : [`"${root}"`]), '--hidden'] });
 };
 
 const createWindow = () => {
   const board = win = new BrowserWindow({
     width: 1360, height: 900, minWidth: 560, minHeight: 480, title, show: false,
-    icon: path.join(root, 'assets/icon.ico'), titleBarStyle: 'hidden', titleBarOverlay: titleBar(), backgroundMaterial: 'mica',
+    icon: path.join(root, windows ? 'assets/icon.ico' : 'assets/icon.png'), titleBarStyle: 'hidden', titleBarOverlay: titleBar(), backgroundMaterial: 'mica',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  if (process.platform === 'win32') win.setAppDetails(identity.window);
+  if (windows) win.setAppDetails(identity.window);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  const recolour = () => board.setTitleBarOverlay(titleBar());
+  const recolour = () => { if (!mac) board.setTitleBarOverlay(titleBar()); }; // a Mac colours its own buttons
   nativeTheme.on('updated', recolour);
   win.on('closed', () => nativeTheme.off('updated', recolour));
   win.once('ready-to-show', () => { if (!startHidden) board.show(); });
@@ -90,7 +94,7 @@ const createWindow = () => {
     const told = path.join(app.getPath('userData'), 'tray-explained');
     if (automated || fs.existsSync(told)) return;
     fs.writeFileSync(told, '');
-    new Notification({ title: 'Git Board is still running', body: 'It keeps checking for new commits. To close it, right-click its icon beside the clock and choose Quit.' }).show();
+    new Notification({ title: 'Git Board is still running', body: mac ? 'It keeps checking for new commits. To close it, choose Quit in the Git Board menu.' : 'It keeps checking for new commits. To close it, right-click its icon beside the clock and choose Quit.' }).show();
   });
   win.on('page-title-updated', (e) => e.preventDefault());
   if (isDev) {
@@ -107,9 +111,10 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_event, args) => { if (!args.includes('--hidden')) showWindow(); });
   app.on('before-quit', () => { quitting = true; });
+  app.on('activate', showWindow); // a click on the Dock icon
   app.setAppUserModelId(identity.id);
   app.whenReady().then(() => {
-    if (process.platform === 'win32' && !automated) keepStartEntry(shell, path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs'), identity);
+    if (windows && !automated) keepStartEntry(shell, path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs'), identity);
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
     const config = new Config(path.join(app.getPath('userData'), 'settings.json'));
     let { startup } = config.data.prefs;
@@ -119,9 +124,10 @@ else {
       if (prefs.startup !== startup) { startup = prefs.startup; useStartup(startup); }
     };
     onPrefs(config.data.prefs);
-    startHidden = !!tray && process.argv.includes('--hidden');
+    startHidden = !!tray && (process.argv.includes('--hidden') || (mac && app.getLoginItemSettings().wasOpenedAtLogin));
     const keys = new KeyStore(path.join(app.getPath('userData'), 'ai-keys.json'), {
-      available: () => safeStorage.isAsyncEncryptionAvailable(),
+      // Without a keyring, Linux would only scramble the keys with a password that everyone knows.
+      available: async () => (await safeStorage.isAsyncEncryptionAvailable()) && (windows || mac || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
       encrypt: (t) => safeStorage.encryptStringAsync(t),
       decrypt: async (b) => (await safeStorage.decryptStringAsync(b)).result,
     });
@@ -130,7 +136,8 @@ else {
     const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys });
     ipcMain.handle('call', (_event, name, args) => call(name, args));
     onActivity((entry) => emit('activity', entry));
-    if (!isDev) Menu.setApplicationMenu(null);
+    // On a Mac, copy, paste and Quit only have shortcuts when a menu holds them.
+    if (!isDev) Menu.setApplicationMenu(mac ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
     createWindow();
   });
   app.on('window-all-closed', () => app.quit());
