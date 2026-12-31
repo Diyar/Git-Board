@@ -9,6 +9,10 @@ import { showMyWork } from './my-work.js';
 import { updateEverything } from './update-all.js';
 import { showUpdate } from './update.js';
 import { newOnRemote } from './news.js';
+import { tagForAll } from './tags.js';
+import { cloneRepos, copyAddresses } from './clone.js';
+import { readPullRequests } from './pull-requests.js';
+import { shortcutOf } from './shortcuts.js';
 import { applyPrefs, onImport, openSettings, type Update } from './settings.js';
 import type { ActivityEntry, RepoState, RepoView } from '../shared/types.js';
 
@@ -39,6 +43,8 @@ const addRepos = async () => {
     submit: () => { if (!chosen.size) throw new Error('Tick at least one repo.'); return true; } });
   if (ok) await update('addRepos', { workspaceId: ws.id, paths: [...chosen] });
 };
+
+const startCloning = async () => { if (workspace() || await addWorkspace()) await cloneRepos(); };
 
 /** Does one thing in every selected repo at the same time, then reports each result. */
 const inSelected = async (title: string, action: (id: string, state: RepoState | undefined) => Promise<string | false | null | undefined>) => {
@@ -97,6 +103,14 @@ const bulk = {
       return 'Created';
     });
   },
+  tag: async () => {
+    const t = await tagForAll();
+    if (t) await inSelected(`Tag ${t.name}`, async (id, s) => {
+      const branch = t.branch || onBranch(s);
+      if (!usable(s).branches.some((b) => b.name === branch)) skip(`Skipped: no branch “${branch}” here.`);
+      return t.tag(id, branch);
+    });
+  },
   sequence: async () => {
     const names = [...new Set(selectedIds().flatMap((id) => store.config.repos[id].sequences.map((s) => s.name)))];
     if (!names.length) { toast('None of the selected repos has a merge sequence yet.', 'error'); return; }
@@ -118,27 +132,41 @@ const workspaceMenu = (e: MouseEvent & { currentTarget: HTMLElement }) => {
   openMenu(e.currentTarget, [
     { label: 'New workspace', run: addWorkspace },
     ws && { label: 'Rename workspace', run: async () => { const r = await askText({ title: 'Rename workspace', label: 'Name', value: ws.name, action: 'Rename' }); if (r) update('renameWorkspace', { workspaceId: ws.id, name: r.text }); } },
+    ws && { label: 'Copy repo addresses', disabled: !ws.repoIds.length, run: copyAddresses },
     ws && { label: 'Delete workspace', danger: true, run: async () => {
       if (await ask({ title: `Delete the workspace “${ws.name}”?`, danger: true, action: 'Delete workspace', message: 'Your repos on disk are not touched. Sequences saved for repos that are in no other workspace are deleted.' })) update('removeWorkspace', { workspaceId: ws.id });
     } },
   ]);
 };
 
+const showSettings = async () => { await openSettings(); readPullRequests(); };
+const openWorkspace = (id: string) => { store.today = false; store.unselected.clear(); return update('selectWorkspace', { workspaceId: id }); };
 const search = () => {
   const chosen = selectedIds().length > 0 && !store.today;
   const general: Command[] = [
-    ...(chosen ? [{ label: 'Update everything', run: updateEverything }, { label: 'Commit in several repos', run: commitTogether }, { label: 'Fetch in ticked repos', run: bulk.fetch }, { label: 'Pull in ticked repos', run: bulk.pull }, { label: 'Push in ticked repos', run: bulk.push }, { label: 'Switch branch in ticked repos', run: bulk.switchTo }, { label: 'New branch in ticked repos', run: bulk.newBranch }, { label: 'Run sequence in ticked repos', run: bulk.sequence }] : []),
-    { label: store.today ? 'Close Today' : 'Today', run: () => showToday(!store.today) }, { label: 'My work', run: showMyWork }, { label: 'Settings', run: () => openSettings() }, { label: 'Add repos', run: addRepos },
-    ...store.config.workspaces.filter((w) => w.id !== workspace()?.id).map((w) => ({ label: w.name, hint: 'Workspace', run: () => { store.today = false; store.unselected.clear(); return update('selectWorkspace', { workspaceId: w.id }); } })),
+    ...(chosen ? [{ label: 'Update everything', run: updateEverything }, { label: 'Commit in several repos', run: commitTogether }, { label: 'Fetch in ticked repos', run: bulk.fetch }, { label: 'Pull in ticked repos', run: bulk.pull }, { label: 'Push in ticked repos', run: bulk.push }, { label: 'Switch branch in ticked repos', run: bulk.switchTo }, { label: 'New branch in ticked repos', run: bulk.newBranch }, { label: 'Tag ticked repos', run: bulk.tag }, { label: 'Run sequence in ticked repos', run: bulk.sequence }] : []),
+    { label: store.today ? 'Close Today' : 'Today', run: () => showToday(!store.today) }, { label: 'My work', run: showMyWork }, { label: 'Settings', run: showSettings }, { label: 'Add repos', run: addRepos }, { label: 'Clone repos', run: startCloning },
+    ...store.config.workspaces.filter((w) => w.id !== workspace()?.id).map((w) => ({ label: w.name, hint: 'Workspace', run: () => openWorkspace(w.id) })),
   ];
   return openPalette(general);
 };
 addEventListener('keydown', (e) => {
-  if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || document.querySelector('dialog') || !store.config.workspaces.length) return;
+  const pressed = shortcutOf(e);
+  if (!pressed || document.querySelector('dialog') || !store.config?.workspaces.length) return;
   e.preventDefault();
+  if (e.repeat) return;
   document.querySelector('.menu')?.remove();
-  search();
+  const { name, number = 0 } = pressed;
+  if (name === 'search') search();
+  else if (name === 'today') toggleToday();
+  else if (name === 'settings') showSettings();
+  else if (name === 'refresh') { refreshAll(); readPullRequests({ now: true }); }
+  else if (name === 'workspace') { const ws = store.config.workspaces[number - 1]; if (ws && (store.today || ws.id !== workspace()?.id)) openWorkspace(ws.id); }
+  else if (store.today) fetchAll();
+  else if (selectedIds().length && !selectedIds().some((id) => store.busy[id])) bulk.fetch();
 });
+
+const toggleToday = () => { showToday(!store.today); if (store.today) { autoFetch(); readPullRequests(); } };
 
 let topKey = '';
 function drawTop() {
@@ -152,11 +180,11 @@ function drawTop() {
   const action = (label: string, fn: () => unknown, k: string, icon: string) => button(label, fn, { class: icon, disabled: busy || !chosen.length, 'data-key': k });
   replaceKeeping(top,
     h('div', { class: 'row titlebar' }, h('img', { src: '../../assets/icon.svg', alt: '', class: 'logo' }), h('h1', {}, 'Git Board'),
-      store.config.workspaces.length > 0 && button('Today', () => { showToday(!store.today); if (store.today) autoFetch(); }, { class: 'i-today', 'data-key': 'today', 'aria-pressed': String(store.today), title: 'What needs you, in every workspace' }),
-      store.config.workspaces.length > 0 && h('select', { 'aria-label': 'Workspace', 'data-key': 'ws', value: ws?.id, onchange: (e) => { store.today = false; store.unselected.clear(); update('selectWorkspace', { workspaceId: e.target.value }); } }, store.config.workspaces.map((w) => h('option', { value: w.id }, w.name))),
+      store.config.workspaces.length > 0 && button('Today', toggleToday, { class: 'i-today', 'data-key': 'today', 'aria-pressed': String(store.today), title: 'What needs you, in every workspace' }),
+      store.config.workspaces.length > 0 && h('select', { 'aria-label': 'Workspace', 'data-key': 'ws', value: ws?.id, onchange: (e) => openWorkspace(e.target.value) }, store.config.workspaces.map((w) => h('option', { value: w.id }, w.name))),
       button('⋯', workspaceMenu, { class: 'quiet more', 'aria-label': 'Workspace actions', 'data-key': 'ws-menu' }),
-      button('Add repos', addRepos, { 'data-key': 'add' }), h('span', { class: 'grow' }), store.config.workspaces.length > 0 && button('Search', search, { class: 'quiet i-search', 'data-key': 'search-all', title: 'Search branches and actions (' + (os === 'mac' ? '⌘K' : 'Ctrl+K') + ')' }), button('Settings', () => openSettings(), { class: 'quiet i-settings', 'data-key': 'settings' })),
-    ...(store.today ? [h('div', { class: 'row bulk' }, h('span', { class: 'soft' }, 'What needs you, in every workspace'), button('Fetch all repos', fetchAll, { class: 'i-fetch', 'data-key': 'fetch-all' }), button('My work', showMyWork, { class: 'i-work', 'data-key': 'my-work', title: 'Your commits in every repo, by day' }))] : ids.length ? [h('div', { class: 'row bulk' }, action('Update everything', updateEverything, 'b0', 'i-update'), action('Commit', commitTogether, 'b7', 'i-commit'), action('Fetch', bulk.fetch, 'b1', 'i-fetch'), action('Pull', bulk.pull, 'b2', 'i-pull'), action('Push', bulk.push, 'b3', 'i-push'), action('Switch branch', bulk.switchTo, 'b4', 'i-switch'), action('New branch', bulk.newBranch, 'b5', 'i-branch'), action('Run sequence', bulk.sequence, 'b6', 'i-run'), h('span', { class: 'soft count' }, `${chosen.length} of ${ids.length} repos selected`))] : []));
+      button('Add repos', (e) => openMenu(e.currentTarget, [{ label: 'From this computer', run: addRepos }, { label: 'Clone from an address', run: startCloning }]), { 'data-key': 'add', 'aria-haspopup': 'menu' }), h('span', { class: 'grow' }), store.config.workspaces.length > 0 && button('Search', search, { class: 'quiet i-search', 'data-key': 'search-all', title: 'Search branches and actions (' + (os === 'mac' ? '⌘K' : 'Ctrl+K') + ')' }), button('Settings', showSettings, { class: 'quiet i-settings', 'data-key': 'settings' })),
+    ...(store.today ? [h('div', { class: 'row bulk' }, h('span', { class: 'soft' }, 'What needs you, in every workspace'), button('Fetch all repos', fetchAll, { class: 'i-fetch', 'data-key': 'fetch-all' }), button('My work', showMyWork, { class: 'i-work', 'data-key': 'my-work', title: 'Your commits in every repo, by day' }))] : ids.length ? [h('div', { class: 'row bulk' }, action('Update everything', updateEverything, 'b0', 'i-update'), action('Commit', commitTogether, 'b7', 'i-commit'), action('Fetch', bulk.fetch, 'b1', 'i-fetch'), action('Pull', bulk.pull, 'b2', 'i-pull'), action('Push', bulk.push, 'b3', 'i-push'), action('Switch branch', bulk.switchTo, 'b4', 'i-switch'), action('New branch', bulk.newBranch, 'b5', 'i-branch'), action('Tag', bulk.tag, 'b8', 'i-tag'), action('Run sequence', bulk.sequence, 'b6', 'i-run'), h('span', { class: 'soft count' }, `${chosen.length} of ${ids.length} repos selected`))] : []));
 }
 function drawActivity() {
   const last = store.activity[0];
@@ -174,7 +202,7 @@ const drawAll = () => {
   const ids = repoIds();
   if (!ids.length) {
     board.replaceChildren(h('div', { class: 'welcome' }, h('h2', {}, workspace() ? 'Add the repos you work on together' : 'See every branch of your projects in one place'),
-      h('p', {}, 'Choose one repo, or a folder that contains several and tick the ones you want.'), button('Add repos', addRepos, { class: 'primary' })));
+      h('p', {}, 'Choose one repo, or a folder that contains several and tick the ones you want.'), h('div', { class: 'row' }, button('Add repos', addRepos, { class: 'primary' }), button('Clone repos', startCloning))));
     return;
   }
   replaceKeeping(board, ...ids.map((id) => h('article', { 'data-repo': id, class: store.collapsed.has(id) ? 'collapsed' : '', 'data-scroll': id }, ...column(id))));
@@ -215,7 +243,9 @@ drawActivity();
 api('getUpdate').then(showUpdate, () => {});
 await refreshAll();
 autoFetch();
+readPullRequests();
 addEventListener('focus', tick);
 document.addEventListener('visibilitychange', tick);
 setInterval(tick, 10_000);
+setInterval(() => readPullRequests(), 60_000);
 setInterval(() => { if (Date.now() - lastFetch >= store.config.prefs.fetchMinutes * 60_000 - 1000) autoFetch(); }, 60_000);

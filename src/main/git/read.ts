@@ -111,8 +111,8 @@ const fileDiff = async (repo: string, change: Change): Promise<Diff> => {
 const commitOf = async (repo: string, ref: string) =>
   (await git(repo, ['rev-parse', '-q', '--verify', '--end-of-options', `${ref}^{commit}`], { ...quiet, okCodes: [0, 1] })).stdout.trim();
 /** Runs git log. `input` holds commit ids to start from, one per line, which may be too many for a command line. */
-const listCommits = async (repo: string, args: string[], input?: string): Promise<Commit[]> => {
-  const { stdout } = await git(repo, ['log', '-z', '--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s', ...args, ...(input === undefined ? [] : ['--stdin']), '--'], { ...quiet, input });
+const listCommits = async (repo: string, args: string[], input?: string, files: string[] = []): Promise<Commit[]> => {
+  const { stdout } = await git(repo, ['log', '-z', '--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s', ...args, ...(input === undefined ? [] : ['--stdin']), '--', ...files], { ...quiet, input });
   return nul(stdout).map((row) => {
     const [oid, parents, author, date, ...subject] = row.split('\x1f');
     return { oid, parents: parents.split(' ').filter(Boolean), author, date, subject: subject.join(' ') };

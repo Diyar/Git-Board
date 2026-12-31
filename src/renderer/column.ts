@@ -1,4 +1,4 @@
-import { h, button, ago, plural, openMenu, openDialog, ask, asError, toast } from './ui.js';
+import { h, button, ago, plural, openMenu, openDialog, ask, askText, asError, toast } from './ui.js';
 import { store, uiOf, workspace, run, act, fetched, pull, pullAll, switchBranch, merge, editorName, report, api, redraw, redrawAll, refresh, loadConfig } from './store.js';
 import { branchOptions } from './sequence.js';
 import { tabs } from './work.js';
@@ -6,13 +6,16 @@ import { cleanUp, compareBranches, createPullRequest } from './branch-tools.js';
 import { pushBranch } from './push.js';
 import { pickFile } from './file-history.js';
 import { dragHandle } from './drag.js';
+import { newTag, tagRows } from './tags.js';
+import { readPullRequests, requestLinks, requestProblem } from './pull-requests.js';
 import type { ApiArgs, Branch, RemoteBranch, RepoView } from '../shared/types.js';
 
+/** `from` is a full ref or a commit id. */
 export const newBranch = async (id: string, from?: string) => {
   const state = store.repos[id];
   if (state?.state !== 'ok') return;
   const name = h('input', { type: 'text', spellcheck: 'false' });
-  const source = h('select', { value: from ?? `refs/heads/${state.head.branch}` }, branchOptions(state, from));
+  const source = h('select', { value: from ?? `refs/heads/${state.head.branch}` }, from && !from.startsWith('refs/') && h('option', { value: from }, `Commit ${from.slice(0, 10)}`), branchOptions(state, from?.startsWith('refs/') ? from : undefined));
   const go = h('input', { type: 'checkbox', checked: true });
   const made = await openDialog({ title: `New branch in ${store.config.repos[id].name}`, action: 'Create branch',
     body: [h('label', { class: 'field' }, 'Name', name), h('label', { class: 'field' }, 'Start from', source), h('label', { class: 'check' }, go, 'Switch to it')],
@@ -20,6 +23,11 @@ export const newBranch = async (id: string, from?: string) => {
   if (made && go.checked) await report(switchBranch(id, made.branch), `Created ${made.branch} and switched to it.`);
 };
 
+const renameBranch = async (id: string, name: string) => {
+  const r = await askText({ title: `Rename ${name}`, label: 'New name', value: name, action: 'Rename branch', hint: 'Only on this computer. A copy on the remote keeps the old name, and the next push makes a new one there. Merge sequences and protected branches follow the new name.' });
+  if (!r || r.text === name) return;
+  if (await run(id, 'Renaming', 'renameBranch', { branch: name, name: r.text }, (v) => `Renamed ${name} to ${v.branch}.`)) { await loadConfig(); redraw(id); }
+};
 const mergeInto = async (id: string, branch: Branch) => {
   const state = store.repos[id];
   if (state?.state !== 'ok') return;
@@ -83,6 +91,8 @@ const localMenu = (id: string, state: RepoView, b: Branch) => (e: OnMenu) => {
     { label: 'Compare with another branch', disabled: state.branches.length + state.remoteBranches.length < 2, run: () => compareBranches(id, b.ref) },
     { label: 'Create pull request', disabled: !remote, run: () => createPullRequest(id, b.name) },
     { label: 'New branch from here', run: () => newBranch(id, b.ref) },
+    { label: 'Tag its latest commit', run: () => newTag(id, b.ref, b.name) },
+    { label: 'Rename branch', run: () => renameBranch(id, b.name) },
     { label: 'Delete branch', danger: true, disabled: b.current, run: () => run(id, 'Deleting', 'deleteBranch', { branch: b.name }, `Deleted ${b.name}.`) },
   ]);
 };
@@ -110,23 +120,24 @@ const branchPanel = (id: string, state: RepoView) => {
   const all: (Branch | RemoteBranch)[] = local ? state.branches : state.remoteBranches;
   const match = (b: Branch) => b.name.toLowerCase().includes(ui.search.trim().toLowerCase());
   const rows = () => {
+    if (ui.scope === 'tags') return tagRows(id, state, newBranch);
     const found = all.filter(match);
     if (!found.length) return [h('li', { class: 'empty' }, all.length ? 'No branch matches.' : local ? 'No branches yet. Make the first commit to create one.' : 'No remote branches. Try Fetch.')];
     return found.map((b) => h('li', { class: b.current ? 'current' : '' },
       h('span', { class: 'branch-name', dir: 'auto', title: b.subject }, b.name), b.current && h('span', { class: 'here' }, 'Current'),
       store.config.repos[id].protected.includes(b.name) && h('span', { class: 'soft' }, 'Protected'),
-      h('span', { class: 'grow' }), local && sync(id, b), h('span', { class: 'soft when' }, ago(b.date)),
+      h('span', { class: 'grow' }), local && requestLinks(id, b.name), local && sync(id, b), h('span', { class: 'soft when' }, ago(b.date)),
       button('⋯', 'short' in b ? remoteMenu(id, b) : localMenu(id, state, b), { class: 'quiet more', 'aria-label': `Actions for ${b.name}`, 'data-key': `branch-${b.name}` })));
   };
   const list = h('ul', { class: 'branches', 'data-scroll': `branches-${ui.scope}` }, rows());
-  const scope = (key: 'local' | 'remote', label: string) => button(label, () => { ui.scope = key; redraw(id); }, { role: 'tab', 'aria-selected': String(ui.scope === key), 'data-key': `scope-${key}` });
+  const scope = (key: typeof ui.scope, label: string) => button(label, () => { ui.scope = key; ui.tags = null; redraw(id); }, { role: 'tab', 'aria-selected': String(ui.scope === key), 'data-key': `scope-${key}` });
   return h('section', { class: 'panel' },
     h('div', { class: 'section-head' },
-      h('div', { class: 'tabs small', role: 'tablist' }, scope('local', `Local (${state.branches.length})`), scope('remote', `Remote (${state.remoteBranches.length})`)),
+      h('div', { class: 'tabs small', role: 'tablist' }, scope('local', `Local (${state.branches.length})`), scope('remote', `Remote (${state.remoteBranches.length})`), scope('tags', 'Tags')),
       h('span', { class: 'grow' }),
       local && state.branches.length > 1 && button('Clean up', () => cleanUp(id), { class: 'quiet', disabled: !!store.busy[id], title: 'Find local branches that are finished', 'data-key': 'clean-up' }),
-      h('input', { type: 'search', placeholder: 'Find a branch', 'aria-label': 'Find a branch', 'data-key': 'search', value: ui.search, oninput: (e) => { ui.search = e.target.value; list.replaceChildren(...rows()); } })),
-    list);
+      h('input', { type: 'search', placeholder: ui.scope === 'tags' ? 'Find a tag' : 'Find a branch', 'aria-label': ui.scope === 'tags' ? 'Find a tag' : 'Find a branch', 'data-key': 'search', value: ui.search, oninput: (e) => { ui.search = e.target.value; list.replaceChildren(...rows()); } })),
+    local && requestProblem(id), list);
 };
 
 export const column = (id: string) => {
@@ -159,7 +170,7 @@ export const column = (id: string) => {
   return [title, h('div', { class: 'lead' }, status,
     h('div', { class: 'row actions' },
       state.undo && button('Undo', () => run(id, 'Undoing', 'undo', {}, (v) => `Undone on ${v.branches.join(', ')}.`), { disabled: off, title: `Undo “${state.undo.label}” on ${state.undo.branches.join(', ')}`, 'data-key': 'undo', class: 'i-undo' }),
-      button('Fetch', () => run(id, 'Fetching', 'fetch', {}, () => fetched(id)), { disabled: off || !repo.remote, 'data-key': 'fetch', class: 'i-fetch' }),
+      button('Fetch', async () => { if (await run(id, 'Fetching', 'fetch', {}, () => fetched(id))) readPullRequests({ now: true, ids: [id] }); }, { disabled: off || !repo.remote, 'data-key': 'fetch', class: 'i-fetch' }),
       button('Pull', () => b && pull(id, b), { disabled: off || !current?.upstream || current.gone, 'data-key': 'pull', class: 'i-pull' }),
       button('Pull all branches', () => pullAll(id), { disabled: off || !state.branches.some((x) => x.upstreamRef?.startsWith('refs/remotes/') && !x.gone), title: 'Update every branch that is only behind its remote copy', 'data-key': 'pull-all', class: 'i-pull' }),
       button('Push', () => b && pushBranch(id, b), { disabled: off || !current || !repo.remote, 'data-key': 'push', class: 'i-push' }),

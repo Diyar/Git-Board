@@ -24,7 +24,7 @@ When a product lives in several repos, keeping their branches in step takes a lo
 - **Merges you repeat, saved.** A merge sequence brings `develop` into each feature branch, in order, without switching to them.
 - **Conflicts before they happen.** Git Board tries the merges in the background and names the files that would conflict.
 - **Careful by design.** It never force pushes, hard resets or discards changes, and most actions can be undone.
-- **Yours alone.** No account and no server. Apart from your remotes, and AI if you turn it on, it only contacts GitHub, to look for a new version. It uses the git and the credentials you already have.
+- **Yours alone.** No account and no server. Apart from your remotes, and AI or pull requests if you turn them on, it only contacts GitHub, to look for a new version. It uses the git and the credentials you already have.
 
 **Today** gathers what needs you from every workspace:
 
@@ -53,26 +53,35 @@ Git Board is built and used on Windows. The macOS and Linux versions are newer a
 ## Features
 
 - **Workspace:** a group of repos shown side by side. A repo can be in several.
+- **Clone repos:** under Add repos. Paste one or many addresses and choose a folder. To set up a new computer or a colleague, Copy repo addresses in the `⋯` menu beside the workspace gives you the list. Sign-in details are left out of it.
 - **Selected repos:** the top row of buttons acts on every ticked repo and reports each result. Repos an action doesn't fit are skipped.
 - **Update everything:** in every ticked repo, fetches, pulls every branch that is only behind and runs a merge sequence. A repo that stops at a conflict doesn't hold up the others. One summary at the end, with one button to push what was merged.
 - **Commit in several repos:** Commit in the top row makes one commit per ticked repo, with the same message.
+- **Tags:** under Branches, and on a commit in History. Tag in the top row gives every ticked repo the same tag. A tag can only be pushed once its commit is on the remote, and a tag that is already there is never replaced.
 - **Merge sequence:** saved merge steps, run in order with one button. Pushing is separate. Save several per repo, such as a daily update and a release: with two or more, the Merge tab lists them with what each would merge now, and remembers the one you choose.
 - **New commits:** click a branch's `↓` count to see only the commits its remote copy has and it doesn't, with a Pull button. Your current branch isn't affected.
 - **Local and remote in History:** Fetch brings in the new commits of every branch without changing yours. History then shows all local branches together with their remote copies, or one branch if you pick it. A commit on one side only says so: `↓ Remote only` is not pulled yet, `↑ Local only` is not pushed yet. The tabs above the list show one side alone. Commits without a mark are on both.
 - **Branch graph:** History draws a line per branch, with curves where branches split and merge, and names the branches at their latest commit. The ring is where you are; a hollow dot is a merge. Untick Graph to hide it. It steps aside while you search or look at one side only.
 - **Pull all branches:** fetches, then updates every branch that is only behind its remote copy, without switching. Branches with commits on both sides are skipped and named.
 - **Undo:** appears after a commit, pull, merge, brought commit or deleted branch, and puts the branches back. An undone commit's changes stay in your files. Works several times in a row, until the result is pushed, the branches move some other way, or the app closes. Uncommitted work is never overwritten.
+- **Revert a commit:** open a commit in History to take its changes back with a new commit, also after it was pushed. If later commits changed the same lines, nothing changes and the files are named.
+- **Find in History:** by words or commit id, and with Filter by author, days or file.
 - **Compare branches:** in History and in a branch's `⋯` menu. Shows the commits one branch has and another doesn't, and the files that merging would change or that would conflict.
 - **Create pull request:** in a branch's `⋯` menu. Pushes the branch if needed, then opens the page of Azure DevOps, GitHub, GitLab or Bitbucket with both branches filled in.
+- **Pull requests:** off until you turn it on under Settings, Fetching. Shows the open pull requests of your branches with their checks and reviews, beside each branch and under Today. Works with GitHub, GitLab and Azure DevOps, using the sign-in git already has for the repo. It only reads.
 - **Commit part of a file:** open an edited file under Changes and tick the parts to commit. The rest stays uncommitted. Files that are new, renamed or not UTF-8 text are only committed whole. Write with AI still looks at the whole file.
 - **Look before you push:** every push first shows its commits and files, and warns about conflict markers and what looks like passwords or keys, in any of the commits going out. It compares with the last fetch. Settings, General can limit it to problems only. The check can miss things.
 - **Remembered conflict fixes:** a conflict you resolved before is filled in the same way next time and stays marked as a conflict until you have checked it. Start over brings the conflict back and forgets the fix. This uses git's own `rerere`, which keeps its notes in the repo's `.git/rr-cache`; once that folder exists, git also uses it on the command line. Set `rerere.enabled` to `false` in a repo to turn it off.
 - **File history:** in a repo's `⋯` menu, and above the diff of a file. Follows the file through renames.
 - **Release notes:** in Compare branches. A list of the commits to edit and copy, which AI can rewrite for users.
-- **Search:** `Ctrl+K` (`⌘K` on a Mac) finds branches, repos and actions by a few letters.
+- **Search:** `Ctrl+K` (`⌘K` on a Mac) finds branches, repos and actions by a few letters. Settings, Shortcuts lists the other keys.
 - **Beside the clock:** closing the window keeps Git Board running, so it can notify you. Quit from the icon's right-click menu. Turn this off, or start Git Board when you sign in (Windows and macOS), under Settings, General.
 - **Fix last commit:** under Changes. Changes its message or adds files, only while no other branch or remote has it.
-- **Clean up:** under Branches. Lists local branches whose commits are all in another branch, or whose remote copy was deleted, and deletes the ones you tick.
+- **Stash some files:** under Changes, Stash sets aside only the ticked files, or everything when all are ticked.
+- **Ignore a file:** beside a new file under Changes. Adds it, its folder or its file type to `.gitignore`.
+- **Rename a branch, or start one from any commit:** in a branch's `⋯` menu, and on a commit in History. Merge sequences follow the new name; the copy on the remote keeps the old one.
+- **Clean up:** under Branches. Lists local branches whose commits are all in another branch, that were squashed or rebased into a protected branch or one of your merge sequences, or whose remote copy was deleted, and deletes the ones you tick.
+- **Open a commit on its website:** on a commit in History, for GitHub, GitLab, Azure DevOps and Bitbucket.
 - **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code or Grok Build (formerly Cursor), chosen under Settings, Editor.
 - **Notifications:** new commits found by automatic fetching, and newly expected conflicts, while another window is in front. Covers the open workspace, or every repo while Today is open. Turn off under Settings, Fetching.
 - **My work:** under Today. Your own commits in every repo by day, ready to copy as text. Found by the email address git uses in each repo.
@@ -101,7 +110,7 @@ Off until you choose a provider under Settings, AI: Claude, OpenAI, Google Gemin
 
 ## What it never does
 
-Force push, hard reset, discard changes, rebase, delete remote branches, or delete a branch whose commits are in no other branch.
+Force push, hard reset, discard changes, rebase, delete remote branches, replace a tag on the remote, or delete a branch whose commits are in no other branch. Clean up makes one exception, for a branch whose changes are all in another branch as different commits, as after a squash merge.
 
 ## Settings
 

@@ -28,6 +28,7 @@ const PREFS: { [K in keyof Prefs]: Prefs[K][] } = {
   startup: [false, true],
   updates: [true, false],
   pushReview: ['always', 'problems'],
+  pullRequests: [false, true],
   editor: ['vscode', 'cursor'],
 };
 /** Takes over the values that are allowed. The rest keep what `current` has, or the first choice. */
@@ -153,6 +154,17 @@ class Config {
     this.save();
   }
   updateRepo(id: string, fields: Partial<Record<keyof RepoConfig, unknown>> & { path?: string }) { this.data.repos[id] = cleanRepo(id, { ...this.repo(id), ...fields }); this.save(); return this.data.repos[id]; }
+  /** Follows a renamed branch in everything that is saved about its repo. */
+  renameBranch(id: string, from: string, to: string) {
+    const repo = this.repo(id);
+    const [old, now] = [`refs/heads/${from}`, `refs/heads/${to}`];
+    const run = this.data.runs[id];
+    if (run) this.data.runs[id] = { ...run, changed: run.changed.map((n) => (n === from ? to : n)) };
+    this.updateRepo(id, {
+      protected: repo.protected.map((n) => (n === from ? to : n)),
+      sequences: repo.sequences.map((s) => ({ ...s, steps: s.steps.map((x) => ({ ...x, from: x.from === old ? now : x.from, into: x.into === old ? now : x.into })) })),
+    });
+  }
   setPrefs(prefs: Partial<Prefs>) { this.data.prefs = cleanPrefs(prefs, this.data.prefs); this.save(); }
   setAi(fields: AiFields) { this.data.ai = cleanAi(fields, this.data.ai); this.save(); }
   setRun(id: string, run: Run | null) { if (run) this.data.runs[id] = run; else delete this.data.runs[id]; this.save(); }

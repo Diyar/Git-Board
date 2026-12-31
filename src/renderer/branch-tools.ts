@@ -81,11 +81,11 @@ export const cleanUp = async (id: string) => {
   const found = await run(id, 'Looking for finished branches', 'cleanupList');
   if (!found) return;
   if (!found.length) { toast('No finished branches here. Every branch has work of its own or is in use.'); return; }
-  const why = (b: typeof found[number]) => (b.mergedInto ? `${b.gone ? 'Deleted on the remote. ' : ''}All its commits are in ${b.mergedInto}` : 'Deleted on the remote, but its commits are in no other branch, so it stays');
+  const why = (b: typeof found[number]) => (b.mergedInto || b.copiedInto ? `${b.gone ? 'Deleted on the remote. ' : ''}${b.mergedInto ? `All its commits are in ${b.mergedInto}` : `All its changes are in ${b.copiedInto}, in other commits, as after a squash merge`}` : 'Deleted on the remote, but its commits are in no other branch, so it stays');
   const done = await openDialog({ title: `Clean up branches in ${store.config.repos[id].name}`, action: 'Delete ticked branches', danger: true, body: [
     h('p', { class: 'soft' }, 'These local branches look finished. Branches on the remote are not touched. Protected branches and those in a merge sequence are not listed.'),
     h('ul', { class: 'cleanup' }, found.map((b) => h('li', {}, h('label', { class: 'check' },
-      h('input', { type: 'checkbox', disabled: !b.mergedInto, onchange: (e) => (e.target.checked ? chosen.add(b.name) : chosen.delete(b.name)) }),
+      h('input', { type: 'checkbox', disabled: !b.mergedInto && !b.copiedInto, onchange: (e) => (e.target.checked ? chosen.add(b.name) : chosen.delete(b.name)) }),
       h('span', { class: 'grow' }, h('span', { dir: 'auto' }, b.name), h('small', {}, `${why(b)}. Last commit ${ago(b.date)}.`))))))],
   submit: () => { if (!chosen.size) throw new Error('Tick at least one branch.'); return act(id, 'Deleting', 'deleteBranches', { branches: [...chosen] }); } });
   if (!done) return;

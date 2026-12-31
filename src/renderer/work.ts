@@ -1,4 +1,4 @@
-import { h, button, ago, plural, diffView, askText, ask, asError, toast, type Child } from './ui.js';
+import { h, button, ago, plural, diffView, askText, ask, openMenu, asError, toast, type Child } from './ui.js';
 import { store, uiOf, api, act, run, report, redraw, clearCommit, pull, editorName, type RepoUi, type Slot, type Slots, type TabName } from './store.js';
 import { branchOptions, runNotice, sequencePanel } from './sequence.js';
 import { blockIsOn, partsOf, toggleBlock } from './parts.js';
@@ -6,8 +6,10 @@ import { showFileHistory } from './file-history.js';
 import { layOut } from './graph.js';
 import { branchNames, graphCell, graphWidth } from './graph-view.js';
 import { compareBranches } from './branch-tools.js';
+import { newBranch } from './column.js';
+import { newTag } from './tags.js';
 import { writeButton, fixButton, fixWithAi } from './ai.js';
-import type { ApiArgs, Change, ChangeKind, Commit, CommitMark, HistoryPage, Place, PlaceStatus, RepoAction, RepoView, Side } from '../shared/types.js';
+import type { ApiArgs, Change, ChangeKind, Commit, CommitMark, HistoryFilter, HistoryPage, IgnoreWhat, Place, PlaceStatus, RepoAction, RepoView, Side } from '../shared/types.js';
 
 export const KIND: Record<ChangeKind, string> = { modified: 'Edited', new: 'New', deleted: 'Deleted', renamed: 'Renamed', conflict: 'Conflict' };
 /** Loads something for a panel and drops the answer if the user has moved on. */
@@ -30,6 +32,13 @@ const markResolved = async (id: string, path: string) => {
     await run(id, 'Marking', 'markResolved', { paths: [path], force: true });
 };
 
+/** Offers what to ignore for a new file: itself, its folder, or everything that ends the same. */
+const ignoreMenu = (id: string, path: string) => (e: MouseEvent & { currentTarget: HTMLElement }) => {
+  const ignore = (what: IgnoreWhat) => () => run(id, 'Ignoring', 'ignoreFile', { path, what }, (v) => `Added ${v.line} to .gitignore.`);
+  const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+  const ending = /[^/.][^/]*(\.[^/.]+)$/.exec(path)?.[1];
+  openMenu(e.currentTarget, [{ label: 'Ignore this file', run: ignore('file') }, folder !== '' && { label: `Ignore the folder ${folder}`, run: ignore('folder') }, ending !== undefined && { label: `Ignore every ${ending} file`, run: ignore('ending') }]);
+};
 /** Loads the last commit into the form, with no file ticked, so nothing is added to it by accident. */
 const startFixing = async (id: string, state: RepoView) => {
   const last = await report(api('lastCommit', { repoId: id }));
@@ -65,6 +74,7 @@ const changesTab = (id: string, state: RepoView) => {
   const usable = files.filter((c) => c.kind !== 'conflict');
   const ticked = usable.filter((c) => !ui.skip.has(c.path));
   const busy = !!store.busy[id];
+  const some = ticked.length > 0 && ticked.length < files.length; // then only the ticked ones are stashed
   const filled = (c: Change) => c.kind === 'conflict' && !!state.run?.remembered?.includes(c.path);
   const row = (c: Change) => {
     const part = ui.left.get(c.path);
@@ -76,6 +86,7 @@ const changesTab = (id: string, state: RepoView) => {
         () => { if (ui.open?.key === c.path) { ui.open = null; redraw(id); } else load(id, 'open', c.path, () => api('fileDiff', { repoId: id, path: c.path })); }, { class: 'file', 'data-key': `file-${c.path}`, 'aria-expanded': String(ui.open?.key === c.path) }),
       part && h('span', { class: 'soft' }, `${part.all.length - part.off.size} of ${part.all.length} parts`),
       c.kind !== 'deleted' && button('Open', () => report(api('openEditor', { repoId: id, path: c.path })), { class: 'quiet', title: `Open in ${editorName()}`, 'aria-label': `Open ${c.path} in ${editorName()}` }),
+      c.untracked && button('Ignore', ignoreMenu(id, c.path), { class: 'quiet', disabled: busy, title: 'Leave it out of git with a line in .gitignore', 'aria-label': `Ignore ${c.path}`, 'data-key': `ignore-${c.path}` }),
       c.kind === 'conflict' && !filled(c) && fixButton(id, c.path, busy),
       filled(c) && button('Start over', async () => { if (await run(id, 'Starting over', 'startOver', { path: c.path })) { ui.open = null; redraw(id); } }, { disabled: busy, title: 'Bring the conflict back and forget the remembered fix' }),
       c.kind === 'conflict' && button('Mark resolved', () => markResolved(id, c.path), { disabled: busy })),
@@ -108,14 +119,16 @@ const changesTab = (id: string, state: RepoView) => {
         if (await tryCommit(id, () => act(id, 'Committing', 'commit', { paths, message: ui.message, parts: partsOf(ui, paths) }), `Committed ${plural(ticked.length, 'file')} to ${state.head.branch ?? 'HEAD'}.`)) { clearCommit(id); redraw(id); }
       } },
       fixing && h('p', { class: 'soft' }, files.length ? 'Changing the last commit. Tick files to add them to it.' : 'Changing the message of the last commit.'),
-      h('textarea', { rows: Math.min(8, Math.max(2, ui.message.split('\n').length)), disabled: ui.asking === 'commit', placeholder: 'What changed, and why', 'aria-label': 'Commit message', 'data-key': 'message', dir: 'auto', value: ui.message,
+      h('textarea', { rows: Math.min(8, Math.max(2, ui.message.split('\n').length)), disabled: ui.asking === 'commit', onkeydown: (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); const go = e.target.form?.querySelector<HTMLButtonElement>('[type=submit]'); if (go && !go.disabled) e.target.form!.requestSubmit(); } }, placeholder: 'What changed, and why', 'aria-label': 'Commit message', 'data-key': 'message', dir: 'auto', value: ui.message,
         oninput: (e) => { ui.message = e.target.value; e.target.form!.querySelector<HTMLButtonElement>('[type=submit]')!.disabled = busy || (!ticked.length && !fixing) || !ui.message.trim(); } }),
       h('div', { class: 'row' },
         h('button', { type: 'submit', class: 'primary', disabled: busy || (!ticked.length && !fixing) || !ui.message.trim() }, !fixing ? `Commit ${plural(ticked.length, 'file')}` : ticked.length ? `Change last commit, adding ${plural(ticked.length, 'file')}` : 'Change last commit'),
         fixing ? button('Cancel', () => { stopFixing(ui); redraw(id); }, { disabled: busy }) : [writeButton(id, ticked.map((c) => c.path), busy || !ticked.length),
-        button('Stash all', async () => {
-          const r = await askText({ title: 'Stash all changes', label: 'Name (optional)', action: 'Stash changes', required: false, hint: 'Sets every change aside, including new files. Bring them back from the Stashes tab.' });
-          if (r) run(id, 'Stashing', 'stashSave', { message: r.text }, 'Changes stashed.');
+        button(some ? `Stash ${plural(ticked.length, 'file')}` : 'Stash all', async () => {
+          const paths = some ? ticked.map((c) => c.path) : undefined;
+          const r = await askText({ title: some ? `Stash ${plural(ticked.length, 'ticked file')}` : 'Stash all changes', label: 'Name (optional)', action: 'Stash changes', required: false,
+            hint: some ? `Sets the ticked files aside${ui.left.size ? ', whole, also those of which you ticked only parts' : ''}. The others stay. Bring them back from the Stashes tab.` : 'Sets every change aside, including new files. Bring them back from the Stashes tab.' });
+          if (r) run(id, 'Stashing', 'stashSave', { message: r.text, paths }, 'Changes stashed.');
         }, { disabled: busy || !files.length }), fixLast()])));
 };
 
@@ -153,6 +166,21 @@ const placesList = (id: string, oid: string) => {
     isMerge && h('p', { class: 'soft' }, 'This is a merge. To bring it to another branch, merge the branch instead.'));
 };
 
+/** What can be done from an older commit. */
+const commitActions = (id: string, state: RepoView, oid: string) => {
+  const slot = uiOf(id).places;
+  const here = slot?.key === oid && slot.data?.local?.some((p) => p.name === state.head.branch && p.status === 'has');
+  const busy = !!store.busy[id];
+  const revert = async () => {
+    const r = await run(id, 'Reverting', 'revertCommit', { oid }, (v) => v.status === 'reverted' && `Reverted on ${v.branch}. Push it when you are ready.`);
+    if (r?.status === 'conflict') toast(`Not reverted. Later commits changed the same lines, in: ${r.files.join(', ')}. Nothing was changed.`, 'error');
+  };
+  return h('div', { class: 'row commit-actions' },
+    button('New branch here', () => newBranch(id, oid), { disabled: busy }), button('Tag', () => newTag(id, oid, `commit ${oid.slice(0, 10)}`), { disabled: busy }),
+    here && button('Revert', revert, { disabled: busy, title: `Take these changes back with a new commit on ${state.head.branch}` }),
+    store.config.repos[id].remote && button('Open on website', () => report(api('openCommit', { repoId: id, oid })), { class: 'quiet' }));
+};
+
 const WHERE: Record<Side, { sign: string; one: string; many: string }> = {
   remote: { sign: '↓', one: 'Remote only, not pulled yet', many: 'Remote only, not pulled into' },
   local: { sign: '↑', one: 'Local only, not pushed yet', many: 'Local only, not pushed from' },
@@ -175,14 +203,16 @@ const historyTab = (id: string, state: RepoView) => {
   if (ui.incoming && !behind) ui.incoming = null;
   const search = behind ? '' : ui.historySearch ?? '';
   const wanted = behind?.upstreamRef ? behind.upstreamRef : ui.historyRef === 'all' || refs.some((b) => b.ref === ui.historyRef) ? ui.historyRef! : 'local';
+  const filter = behind ? {} : ui.filter ?? {};
+  const filtered = Object.values(filter).some((v) => v);
   const several = wanted === 'all' || wanted === 'local';
   const side = behind ? undefined : ui.historySide;
   // Any branch or remote copy that moves can change the marks, so all of them are part of the key.
   const tip = behind ? refs.find((b) => b.ref === wanted)?.oid : `${state.head.oid} ${refs.map((b) => `${b.oid}${b.upstreamRef ?? ''}`).join('')}`;
-  const key = `${wanted} ${tip} ${behind ? behind.oid : ''} ${side ?? ''} ${search}`;
+  const key = `${wanted} ${tip} ${behind ? behind.oid : ''} ${side ?? ''} ${search} ${JSON.stringify(filter)}`;
   const get = async (skip: number) => {
     const page = await report<Partial<HistoryPage>>(behind ? api('log', { repoId: id, ref: wanted, skip, notIn: behind.ref }).then((found) => ({ rows: found.map((c) => ({ ...c, marks: [] })) }))
-      : api('history', { repoId: id, ref: wanted, side, skip, search }));
+      : api('history', { repoId: id, ref: wanted, side, skip, search, filter }));
     if (ui.history?.key !== key) return;
     const rows = page?.rows;
     ui.history.counts = page?.counts;
@@ -195,11 +225,19 @@ const historyTab = (id: string, state: RepoView) => {
   const sideTab = (which: Side | undefined, label: string, title: string) => button(label, () => { ui.historySide = which; ui.commit = null; redraw(id); },
     { role: 'tab', 'aria-selected': String(side === which), title, 'data-key': `side-${which ?? 'both'}` });
   const count = (n?: number) => (n === undefined ? '' : ` (${n})`);
-  const nothing = search ? several ? 'No commit matches.' : 'No commit matches. Try “All branches”.'
+  const nothing = search || filtered ? several ? 'No commit matches.' : 'No commit matches. Try “All branches”.'
     : side === 'remote' ? 'Nothing on the remote that you don’t have, as of the last fetch.' : side === 'local' ? 'Everything here is on the remote.' : 'No commits yet.';
   const open = ui.commit;
   // A search or a single side leaves out commits, so there are no lines to draw between the rest.
-  const whole = !behind && !side && !search;
+  const whole = !behind && !side && !search && !filtered;
+  const setFilter = (field: keyof HistoryFilter, value: string, wait: number) => {
+    ui.filterTyped = { ...ui.filterTyped, [field]: value };
+    clearTimeout(ui.filterTimer);
+    ui.filterTimer = setTimeout(() => { ui.filter = Object.fromEntries(Object.entries(ui.filterTyped ?? {}).filter(([, v]) => v.trim())); ui.commit = null; redraw(id); }, wait);
+  };
+  const filterField = (field: keyof HistoryFilter, label: string, type: 'text' | 'date', placeholder?: string) => h('label', { class: 'inline' }, label, h('input', { type, placeholder, spellcheck: 'false', value: ui.filterTyped?.[field] ?? '', 'data-key': `filter-${field}`,
+    // A date being typed is a valid one several times before it is finished.
+    oninput: (e) => setFilter(field, e.target.value, type === 'date' ? 900 : 300) }));
   const graph = whole && store.config.prefs.graph && rows?.length ? layOut(rows) : null;
   const names = branchNames(state);
   const graphed = (c: Commit, i: number, ...content: Child[]) => {
@@ -209,7 +247,7 @@ const historyTab = (id: string, state: RepoView) => {
   };
   const detail = () => {
     if (!open?.data) return h('p', { class: 'empty' }, 'Loading');
-    return h('div', { class: 'detail' }, h('pre', { dir: 'auto' }, open.data.message), h('p', { class: 'soft' }, `Commit ${open.key.slice(0, 10)}`), placesList(id, open.key), h('ul', { class: 'file-list' }, open.data.files?.map((f) => h('li', {},
+    return h('div', { class: 'detail' }, h('pre', { dir: 'auto' }, open.data.message), h('p', { class: 'soft' }, `Commit ${open.key.slice(0, 10)}`), commitActions(id, state, open.key), placesList(id, open.key), h('ul', { class: 'file-list' }, open.data.files?.map((f) => h('li', {},
       button([h('span', { class: `kind ${f.kind}` }, KIND[f.kind]), h('span', { class: 'path', dir: 'auto' }, f.path)],
         () => { const k = `${open.key} ${f.path}`; if (ui.commitFile?.key === k) { ui.commitFile = null; redraw(id); } else load(id, 'commitFile', k, () => api('commitDiff', { repoId: id, oid: open.key, path: f.path, from: f.from })); }, { class: 'file' }),
       ui.commitFile?.key === `${open.key} ${f.path}` && [h('div', { class: 'row' }, h('span', { class: 'grow' }), button('File history', () => showFileHistory(id, f.path), { class: 'quiet' })), diffView(ui.commitFile.data)]))));
@@ -225,18 +263,20 @@ const historyTab = (id: string, state: RepoView) => {
         h('option', { value: 'local' }, 'All local branches'), h('option', { value: 'all' }, 'All branches, remote ones too'), branchOptions(state, several ? null : wanted))),
       button('Compare branches', () => compareBranches(id, wanted.startsWith('refs/') ? wanted : undefined), { class: 'quiet', disabled: refs.length < 2, 'data-key': 'compare' }),
       h('label', { class: 'check', title: whole ? 'Draw the lines between commits' : 'Shown when every commit is listed, without a search' }, h('input', { type: 'checkbox', checked: store.config.prefs.graph, disabled: !whole, 'data-key': 'graph', onchange: async (e) => { store.config.prefs.graph = e.target.checked; redraw(id); await report(api('setPrefs', { prefs: { graph: e.target.checked } })); } }), 'Graph'), h('span', { class: 'grow' }),
+      button(ui.filter ? 'Clear filter' : 'Filter', () => { clearTimeout(ui.filterTimer); ui.filterTyped = {}; ui.filter = ui.filter ? null : {}; ui.commit = null; redraw(id); }, { class: 'quiet', 'aria-expanded': String(!!ui.filter), title: 'By author, day or file', 'data-key': 'filter' }),
       h('input', { type: 'search', placeholder: 'Find by message or commit id', 'aria-label': 'Find a commit', 'data-key': 'history-search', value: ui.historyTyped ?? search, oninput: (e) => {
         ui.historyTyped = e.target.value;
         clearTimeout(ui.historyTimer);
         ui.historyTimer = setTimeout(() => { ui.historySearch = ui.historyTyped?.trim(); ui.commit = null; redraw(id); }, 300);
       } })),
+      ui.filter && h('div', { class: 'row history-filter' }, filterField('author', 'Author', 'text', 'Name or email'), filterField('path', 'File', 'text', 'Part of its name or folder'), filterField('since', 'From', 'date'), filterField('until', 'To', 'date')),
       state.remoteBranches.length > 0 && h('div', { class: 'tabs small only-tabs', role: 'tablist', 'aria-label': 'Which commits' },
         sideTab(undefined, 'Everything', 'Commits without a mark are both here and on the remote'),
         sideTab('remote', `↓ Remote only${count(counts?.remote)}`, 'Fetched from the remote, not in your local branch yet'),
         sideTab('local', `↑ Local only${count(counts?.local)}`, 'In your local branch, not pushed yet'))],
     !rows ? h('p', { class: 'empty' }, 'Loading') : !rows.length ? h('p', { class: 'empty' }, nothing)
       : h('ul', { class: 'commits', 'data-scroll': 'commits' }, rows.map((c, i) => graphed(c, i,
-        button([names(c.oid), h('span', { class: 'subject', dir: 'auto' }, c.subject), h('span', { class: 'soft' }, `${c.author}, ${ago(c.date)}`), markLines(c.marks, several)],
+        button([names(c.oid, c.tags), h('span', { class: 'subject', dir: 'auto' }, c.subject), h('span', { class: 'soft' }, `${c.author}, ${ago(c.date)}`), markLines(c.marks, several)],
           () => { if (open?.key === c.oid) { ui.commit = null; redraw(id); } else { load(id, 'commit', c.oid, () => api('commitDetail', { repoId: id, oid: c.oid })); loadPlaces(id, c.oid); } }, { class: `commit-row${c.parents.length > 1 ? ' merge' : ''}`, 'data-key': c.oid, title: c.oid }),
         open?.key === c.oid && detail())),
       more && h('li', {}, button('Show more', () => get(rows.length)))));

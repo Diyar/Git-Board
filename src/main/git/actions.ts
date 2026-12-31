@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git, fail, messageOf, outputOf } from './run';
-import { plainDiff, readRefs, readRepo, stashes } from './read';
+import { commitOf, plainDiff, readRefs, readRepo, stashes } from './read';
 import { patchOf, splitBlocks } from './blocks';
 import type { Change, LastCommit, PullAllResult, PullResult, Ref, Stash } from '../../shared/types';
 
@@ -21,7 +21,7 @@ const localBranch = async (repo: Target, name: string) => {
 
 const fetch = async (repo: Target) => {
   if (!repo.remote) fail('NO_REMOTE', 'This repo has no remote to fetch from.');
-  await git(repo.path, ['fetch', repo.remote]);
+  await git(repo.path, ['fetch', '--prune', repo.remote]); // also forgets branches that were deleted there
   return done('fetched');
 };
 
@@ -46,8 +46,9 @@ const pull = async (repo: Target, name: string) => {
   const branch = await localBranch(repo, name);
   if (!branch.upstream || branch.gone) fail('NO_UPSTREAM', `“${name}” has no copy on the remote to pull from.`);
   const remote = (await git(repo.path, ['config', '--get', `branch.${name}.remote`], { quiet: true })).stdout.trim();
-  if (remote !== '.') await git(repo.path, ['fetch', remote]);
-  return catchUp(repo, name);
+  if (remote !== '.') await git(repo.path, ['fetch', '--prune', remote]);
+  const result = await catchUp(repo, name);
+  return result.status === 'no-upstream' ? fail('NO_UPSTREAM', `“${name}” was deleted on the remote, so there is nothing to pull.`) : result;
 };
 /** Pulls every branch that is only behind its remote copy. One that can't be updated doesn't stop the others. */
 const pullAll = async (repo: Target): Promise<PullAllResult> => {
@@ -55,7 +56,7 @@ const pullAll = async (repo: Target): Promise<PullAllResult> => {
   const before = await onRemote();
   if (!before.length) fail('NO_UPSTREAM', 'None of your branches has a copy on a remote to pull from.');
   const remotes = (await git(repo.path, ['remote'], { quiet: true })).stdout.split('\n').filter((x) => before.some((b) => x && b.upstreamRef?.startsWith(`refs/remotes/${x}/`)));
-  for (const remote of remotes) await git(repo.path, ['fetch', remote]);
+  for (const remote of remotes) await git(repo.path, ['fetch', '--prune', remote]);
   const result: PullAllResult = { updated: [], diverged: [], blocked: [] };
   for (const { ref } of (await onRemote()).filter((b) => b.behind)) {
     const branch = ref.slice(11);
@@ -102,25 +103,40 @@ const switchToRemote = async (repo: Target, remoteName: string, options: SwitchO
   return guardSwitch(repo, ['-c', remote.short, '--track', remote.ref], { ...options, label: remote.short });
 };
 
-const createBranch = async (repo: Target, name: string, from: string, { switchTo: andSwitch = false, stashFirst = false }: SwitchOptions & { switchTo?: boolean } = {}) => {
+/** The name without spaces around it, when git accepts it and no branch has it yet. */
+const newName = async (repo: Target, name: string) => {
   const clean = String(name ?? '').trim();
   const check = clean && !clean.startsWith('-') && !clean.includes('@{')
     ? await git(repo.path, ['check-ref-format', '--branch', clean], { quiet: true, okCodes: [0, 1, 128] }) : { exitCode: 1 };
   if (check.exitCode) fail('BAD_NAME', `“${clean}” can't be used as a branch name. Avoid spaces and the characters ~ ^ : ? * [ \\.`);
-  const refs = await readRefs(repo.path);
-  if (refs.some((r) => r.ref === `refs/heads/${clean}`)) fail('EXISTS', `A branch named “${clean}” already exists.`);
-  const source = refs.find((r) => r.ref === from) ?? fail('NO_BRANCH', 'The branch to start from no longer exists.');
-  await git(repo.path, ['branch', '--no-track', clean, source.oid]);
+  if ((await readRefs(repo.path)).some((r) => r.ref === `refs/heads/${clean}`)) fail('EXISTS', `A branch named “${clean}” already exists.`);
+  return clean;
+};
+/** `from` is a full ref or a commit id. */
+const createBranch = async (repo: Target, name: string, from: string, { switchTo: andSwitch = false, stashFirst = false }: SwitchOptions & { switchTo?: boolean } = {}) => {
+  const clean = await newName(repo, name);
+  const source = (/^[0-9a-f]{40,64}$/.test(from) ? await commitOf(repo.path, from) : (await readRefs(repo.path)).find((r) => r.ref === from)?.oid)
+    || fail('NO_BRANCH', 'The branch or commit to start from no longer exists.');
+  await git(repo.path, ['branch', '--no-track', clean, source]);
   if (andSwitch) await switchTo(repo, clean, { stashFirst });
   return doneOn('created', clean);
 };
 
-const deleteBranch = async (repo: Target, name: string) => {
+/** Renames a local branch. Its copy on the remote keeps the old name, and the branch goes on following it until the next push. */
+const renameBranch = async (repo: Target, name: string, to: string) => {
+  await localBranch(repo, name);
+  const clean = await newName(repo, to);
+  await git(repo.path, ['branch', '-m', name, clean]);
+  return doneOn('renamed', clean);
+};
+
+/** `isCopied` is asked about a branch whose commits are in no other branch: whether its changes are, so nothing is lost. */
+const deleteBranch = async (repo: Target, name: string, isCopied: (branch: Ref) => Promise<boolean> = async () => false) => {
   const branch = await localBranch(repo, name);
   if (branch.current) fail('CURRENT', `You are on “${name}”. Switch to another branch before deleting it.`);
   const { stdout } = await git(repo.path, ['for-each-ref', `--contains=${branch.oid}`, '--format=%(refname)', 'refs/heads', 'refs/remotes'], { quiet: true });
   const ownCopy = (ref: string) => ref === branch.ref || ref === branch.upstreamRef || (repo.remote && ref === `refs/remotes/${repo.remote}/${name}`);
-  if (!stdout.split('\n').filter(Boolean).some((ref) => !ownCopy(ref)))
+  if (!stdout.split('\n').filter(Boolean).some((ref) => !ownCopy(ref)) && !(await isCopied(branch)))
     fail('UNMERGED', `“${name}” has commits that are in no other branch, so it was not deleted. Merge it first.`);
   await git(repo.path, ['branch', '-D', name]);
   return { ...doneOn('deleted', name), oid: branch.oid };
@@ -190,9 +206,28 @@ const fixLastCommit = async (repo: Target, oid: string, changes: Picked[], messa
   return done('fixed');
 };
 
-const stashSave = async (repo: Target, message?: string) => {
+/** Stashes some files through an index of its own. With the real one, git would also save what is staged in the files that stay. */
+const stashFiles = async (repo: Target, how: string[], files: Change[]) => {
+  if (!files.length) fail('NO_FILES', 'Tick at least one file to stash.');
+  if (files.some((f) => f.kind === 'conflict')) fail('BUSY', 'A file with a conflict can’t be stashed. Resolve it first.');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'git-board-'));
+  const env = { GIT_INDEX_FILE: path.join(dir, 'index') };
+  const byName = ['--pathspec-from-file=-', '--pathspec-file-nul'];
+  const input = files.flatMap((c) => [c.path, c.from]).filter((p) => p !== undefined).map((p) => `${p}\0`).join('');
+  try {
+    await git(repo.path, ['read-tree', 'HEAD'], { env, quiet: true });
+    const added = files.filter((c) => c.kind === 'new' || c.from).map((c) => `${c.path}\0`).join('');
+    if (added) await git(repo.path, ['--literal-pathspecs', 'add', ...byName], { env, input: added, quiet: true });
+    await git(repo.path, ['--literal-pathspecs', ...how, ...byName], { env, input });
+    await git(repo.path, ['--literal-pathspecs', 'reset', '-q', ...byName], { input });
+  } finally { await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {}); }
+};
+/** Sets changes aside: all of them, or only the given files. */
+const stashSave = async (repo: Target, message?: string, only?: Change[]) => {
   const before = (await stashes(repo.path)).length;
-  await git(repo.path, ['stash', 'push', '--include-untracked', ...(message?.trim() ? ['-m', message.trim()] : [])]);
+  const how = ['stash', 'push', '--include-untracked', ...(message?.trim() ? ['-m', message.trim()] : [])];
+  if (only) await stashFiles(repo, how, only);
+  else await git(repo.path, how);
   if ((await stashes(repo.path)).length === before) fail('NOTHING', 'There are no changes to stash.');
   return done('stashed');
 };
@@ -217,4 +252,4 @@ const stashDrop = async (repo: Target, stash: StashId) => {
   return done('dropped');
 };
 
-export { fetch, pull, pullAll, catchUp, push, switchTo, switchToRemote, createBranch, deleteBranch, commit, lastCommit, fixLastCommit, stashSave, stashApply, stashPop, stashDrop, moveBranch };
+export { fetch, pull, pullAll, catchUp, push, switchTo, switchToRemote, createBranch, renameBranch, deleteBranch, commit, lastCommit, fixLastCommit, stashSave, stashApply, stashPop, stashDrop, moveBranch };

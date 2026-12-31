@@ -1,6 +1,7 @@
 import { h, button, os, asError, openDialog, toast, type Child } from './ui.js';
 import { store, api, report, loadConfig, refreshAll } from './store.js';
 import { aiPage } from './ai.js';
+import { shortcutList } from './shortcuts.js';
 import { updateText, watchUpdate } from './update.js';
 import type { ApiArgs, ApiName, ApiValue, Prefs, UpdateState } from '../shared/types.js';
 
@@ -11,14 +12,14 @@ export const applyPrefs = () => {
 };
 const save = async (prefs: Partial<Prefs>) => { await report(api('setPrefs', { prefs })); await loadConfig(); applyPrefs(); };
 
-export type PageName = 'Appearance' | 'General' | 'Fetching' | 'Editor' | 'AI' | 'Backup' | 'About';
+export type PageName = 'Appearance' | 'General' | 'Fetching' | 'Editor' | 'Shortcuts' | 'AI' | 'Backup' | 'About';
 /** A set of choices where one is always on. Saves as soon as it is picked. */
 const choice = <K extends keyof Prefs>(label: string, key: K, options: [value: Prefs[K], name: string][], { hint, swatch = false }: { hint?: string; swatch?: boolean } = {}) => h('fieldset', { class: 'setting' },
   h('legend', {}, label), hint && h('small', {}, hint),
   h('div', { class: swatch ? 'swatches' : 'segments' }, options.map(([value, name]) => h('label', { 'data-swatch': swatch && `${key}-${value}` },
     h('input', { type: 'radio', name: key, checked: store.config.prefs[key] === value, onchange: () => save({ [key]: value } as Partial<Prefs>) }), h('span', {}, name)))));
 
-const toggle = (key: 'tray' | 'startup' | 'updates', title: string, text: string) => h('label', { class: 'switch' }, h('span', {}, h('b', {}, title), h('small', {}, text)),
+const toggle = (key: 'tray' | 'startup' | 'updates' | 'pullRequests', title: string, text: string) => h('label', { class: 'switch' }, h('span', {}, h('b', {}, title), h('small', {}, text)),
   h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs[key], onchange: (e) => save({ [key]: e.target.checked }) }));
 
 const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) => Child[]> = {
@@ -44,9 +45,11 @@ const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) 
       often,
       h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Notify me'), h('small', {}, 'A notification when automatic fetching finds new commits for one of your branches, or when a merge sequence is newly expected to conflict. Only while Git Board is running and another window is in front.')),
         h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs.notify, onchange: (e) => save({ notify: e.target.checked }) })),
+      toggle('pullRequests', 'Show pull requests', 'Shows the open pull requests of your branches, with their checks and reviews, beside each branch and under Today. For this, Git Board asks GitHub, GitLab or Azure DevOps with the sign-in git already uses for that repo. It only reads, and sends that sign-in nowhere else.'),
     ];
   },
   Editor: () => [choice('Open files and repos in', 'editor', [['vscode', 'VS Code'], ['cursor', 'Grok Build']], { hint: 'Grok Build is the new name of Cursor. Used by Open beside a changed file, and by the ⋯ menu of a repo.' })],
+  Shortcuts: () => [h('dl', { class: 'shortcuts' }, shortcutList(os === 'mac').flatMap(([keys, what]) => [h('dt', {}, keys), h('dd', {}, what)]))],
   AI: ({ page }) => aiPage(page),
   Backup: ({ close }) => [
     h('div', { class: 'setting' }, h('b', {}, 'Export settings'), h('small', {}, 'Saves your workspaces, sequences and preferences to a file. No passwords are included.'),

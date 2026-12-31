@@ -1,6 +1,6 @@
 import { ask, asError, toast, openDialog, h, plural } from './ui.js';
 import type { LeftOut } from './parts.js';
-import type { ActivityEntry, AiInfo, Answer, ApiArgs, ApiName, ApiProblem, ApiValue, Board, BoardConfig, CommitDetail, Confirm, Diff, HistoryPage, MarkedCommit, Places, PullAllResult, PullResult, RepoAction, RepoState, Run, Side, Step, StepForecast } from '../shared/types.js';
+import type { ActivityEntry, AiInfo, Answer, ApiArgs, ApiName, ApiProblem, ApiValue, Board, BoardConfig, CommitDetail, Confirm, Diff, HistoryFilter, HistoryPage, MarkedCommit, Places, PullAllResult, PullRequests, PullResult, RepoAction, RepoState, Run, Side, Step, StepForecast, Tag } from '../shared/types.js';
 
 declare global { interface Window { board: Board } }
 
@@ -13,7 +13,9 @@ export type TabName = 'changes' | 'branches' | 'merge' | 'history' | 'stashes';
 /** What the user has open or typed in one repo. */
 export type RepoUi = { [K in keyof Slots]?: Slot<Slots[K]> | null } & {
   tab: TabName;
-  scope: 'local' | 'remote';
+  scope: 'local' | 'remote' | 'tags';
+  /** The tags, once they were shown. `onRemote` is null until the remote answered. */
+  tags?: { key: string; list: Tag[] | null; onRemote: string[] | null } | null;
   search: string;
   message: string;
   /** Paths left out of the next commit. */
@@ -27,6 +29,10 @@ export type RepoUi = { [K in keyof Slots]?: Slot<Slots[K]> | null } & {
   historySide?: Side;
   historySearch?: string;
   historyTyped?: string;
+  /** Narrows history down. Not set while its fields are hidden. */
+  filter?: HistoryFilter | null;
+  filterTyped?: HistoryFilter;
+  filterTimer?: ReturnType<typeof setTimeout>;
   historyTimer?: ReturnType<typeof setTimeout>;
   /** The branch whose new remote commits are shown. */
   incoming?: string | null;
@@ -45,6 +51,8 @@ interface Store {
   busy: Partial<Record<string, string>>;
   /** Expected conflicts per sequence and step, by repo id. */
   forecast: Partial<Record<string, StepForecast[][]>>;
+  /** Open pull requests, by repo id. Empty while that is turned off. */
+  requests: Partial<Record<string, PullRequests>>;
   /** Showing the Today view instead of one workspace. */
   today: boolean;
   /** Live sequence progress, by repo id. */
@@ -62,6 +70,7 @@ export const store: Store = {
   repos: {},
   busy: {},
   forecast: {},
+  requests: {},
   today: false,
   progress: {},
   ui: {},

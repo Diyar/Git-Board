@@ -27,6 +27,8 @@ export interface Prefs {
   /** Look for new versions, and install them where the system allows it. */
   updates: boolean;
   pushReview: 'always' | 'problems';
+  /** Ask the git host about open pull requests, with the sign-in git uses. */
+  pullRequests: boolean;
   /** 'cursor' is Grok Build, under the name it had before. Saved settings use it. */
   editor: 'vscode' | 'cursor';
 }
@@ -83,7 +85,12 @@ export interface Commit { oid: string; parents: string[]; author: string; date: 
 export type Side = 'remote' | 'local';
 /** The commit is only on this side of the branch. No branch: a remote commit that none of the local branches has. */
 export interface CommitMark { side: Side; branch?: string }
-export interface MarkedCommit extends Commit { marks: CommitMark[] }
+export interface MarkedCommit extends Commit { marks: CommitMark[]; tags?: string[] }
+/** Narrows down history. Days are written as 2026-12-31 and count whole; `path` is any part of a file name. */
+export interface HistoryFilter { author?: string; since?: string; until?: string; path?: string }
+/** `oid` is the tagged commit. */
+export interface Tag { name: string; oid: string; date: string; subject: string; hasMessage: boolean }
+export type IgnoreWhat = 'file' | 'folder' | 'ending';
 /** One page of history. The counts cover everything shown, not only this page. */
 export interface HistoryPage { rows: MarkedCommit[]; counts: Record<Side, number> }
 export interface CommitFile { kind: ChangeKind; path: string; from?: string }
@@ -95,13 +102,24 @@ export interface PushPreview { branch: string; isNew: boolean; commits: Commit[]
 export interface LastCommit { oid: string; message: string }
 /** What one branch has that another doesn't. `files` are those that merging would change, `missing` counts the commits the other way. */
 export interface Comparison { commits: Commit[]; count: number; missing: number; files: CommitFile[]; conflicts: string[] }
-/** `mergedInto` is a branch that has all its commits, or null: then it can't be deleted without losing some. */
-export interface CleanupBranch { name: string; gone: boolean; mergedInto: string | null; date: string }
+/**
+ * `mergedInto` is a branch that has all its commits. `copiedInto` is one that has all its changes in other commits, as after
+ * a squash merge. With neither, it can't be deleted without losing work.
+ */
+export interface CleanupBranch { name: string; gone: boolean; mergedInto: string | null; copiedInto: string | null; date: string }
 export interface CleanupResult { deleted: string[]; kept: { branch: string; message: string }[] }
 export interface WorkItem { oid: string; date: string; subject: string }
 export type PlaceStatus = 'has' | 'copy' | 'remote' | 'missing';
 export interface Place { name: string; status: PlaceStatus }
 export interface Places { local: Place[]; remoteOnly: string[]; isMerge: boolean }
+
+export interface PullRequest {
+  number: number; title: string; url: string; draft: boolean; branch: string; into: string;
+  checks: 'passing' | 'failing' | 'running' | 'none';
+  review: 'approved' | 'changes' | 'waiting' | 'none';
+}
+/** `off`: not turned on, or a remote Git Board can't ask. `problem`: it could not be read now, and why. */
+export type PullRequests = { status: 'ok'; list: PullRequest[] } | { status: 'off' } | { status: 'problem'; message: string };
 
 /** Whether there is a newer Git Board. `available` has to be downloaded by hand, `ready` is downloaded and can be installed. */
 export type UpdateState =
@@ -135,6 +153,7 @@ export type PullResult =
 /** What pulling every branch did. Branches that had nothing to pull are left out. */
 export interface PullAllResult { updated: { branch: string; count: number }[]; diverged: string[]; blocked: { branch: string; message: string }[] }
 export type BringResult = { status: 'brought'; branch: string } | { status: 'conflict'; branch: string; files: string[] };
+export type RevertResult = { status: 'reverted'; branch: string } | { status: 'conflict'; branch: string; files: string[] };
 export interface MarkResult { markers: string[]; resolved: string[] }
 export interface CommitSuggestion { message: string; notSent: string[]; shortened: string[] }
 export interface FixRegion { line: number; ours: string; base: string | null; theirs: string; suggestion: string; note: string; sure: boolean }
@@ -165,6 +184,11 @@ export interface Api {
   /** Restarts into the new version. */
   installUpdate: Action<{}, void>;
   openReleases: Action<{}, unknown>;
+  pickFolder: Action<{ title: string }, string | null>;
+  /** Clones a repo into a new folder inside `folder` and puts it on the board. */
+  cloneRepo: Action<{ workspaceId: string; address: string; folder: string }, { name: string }>;
+  /** Where the repos of a workspace can be cloned from, without sign-in details. Repos without a remote are named. */
+  workspaceAddresses: Action<{ workspaceId: string }, { addresses: string[]; without: string[] }>;
   pickAndDiscover: Action<{}, { folder: string; found: string[] } | null>;
   addRepos: Action<{ workspaceId: string; paths: string[] }, void>;
   removeRepo: Action<Repo & { workspaceId: string }, void>;
@@ -176,6 +200,12 @@ export interface Api {
   openTerminal: Action<Repo, void>;
   /** Opens the git host's page for a new pull request. Both are branch names on the repo's remote. */
   openPullRequest: Action<Repo & { from: string; into: string }, void>;
+  /** Open pull requests of the local branches, with their builds and reviews. */
+  pullRequests: Action<Repo, PullRequests>;
+  /** Opens the page of a pull request that `pullRequests` listed. */
+  showPullRequest: Action<Repo & { number: number }, void>;
+  /** Opens a commit on the git host's website. */
+  openCommit: Action<Repo & { oid: string }, void>;
   copyText: Action<{ text: string }, void>;
   /** Shows a system notification, if the user wants those. */
   notify: Action<{ title: string; body: string }, void>;
@@ -189,7 +219,10 @@ export interface Api {
   fileDiff: Action<Repo & { path: string }, Diff>;
   log: Action<Repo & { ref: string; skip?: number; notIn?: string; search?: string }, Commit[]>;
   /** `ref` is a full ref, 'local' for every local branch with its remote copy, or 'all'. */
-  history: Action<Repo & { ref: string; side?: Side; skip?: number; search?: string }, HistoryPage>;
+  history: Action<Repo & { ref: string; side?: Side; skip?: number; search?: string; filter?: HistoryFilter }, HistoryPage>;
+  tags: Action<Repo, Tag[]>;
+  /** The names of the tags the remote has now, or null when it can't be asked. */
+  tagsOnRemote: Action<Repo, string[] | null>;
   forecast: Action<Repo, StepForecast[][]>;
   compare: Action<Repo & { from: string; into: string }, Comparison>;
   compareDiff: Action<Repo & { from: string; into: string; path: string; was?: string }, Diff>;
@@ -211,14 +244,24 @@ export interface Api {
   push: Asking<OnBranch, BranchDone<'pushed'>>;
   switchTo: Action<OnBranch & { stashFirst?: boolean }, BranchDone<'switched' | 'already-there'>>;
   switchToRemote: Action<OnBranch & { stashFirst?: boolean }, BranchDone<'switched' | 'already-there'>>;
+  /** `from` is a full ref or a commit id. */
   createBranch: Action<Repo & { name: string; from: string }, BranchDone<'created'>>;
+  /** Also in the saved merge sequences and the list of protected branches. */
+  renameBranch: Action<OnBranch & { name: string }, BranchDone<'renamed'>>;
+  createTag: Action<Repo & { name: string; from: string; message?: string }, { status: 'tagged'; tag: string }>;
+  pushTag: Action<Repo & { tag: string }, { status: 'pushed'; tag: string }>;
+  deleteTag: Asking<Repo & { tag: string }, { status: 'deleted'; tag: string }>;
+  /** Takes an earlier commit back with a new one, on the current branch. */
+  revertCommit: Asking<Repo & { oid: string }, RevertResult>;
+  ignoreFile: Action<Repo & { path: string; what: IgnoreWhat }, { status: 'ignored'; line: string }>;
   deleteBranch: Asking<OnBranch, BranchDone<'deleted'> & { oid: string }>;
   /** `parts` holds the chosen blocks of files that are not committed whole, by path. */
   commit: Action<Repo & { paths: string[]; message: string; parts?: Record<string, string[]> }, Status<'committed'>>;
   fixLastCommit: Action<Repo & { oid: string; paths: string[]; message: string; parts?: Record<string, string[]> }, Status<'fixed'>>;
   deleteBranches: Action<Repo & { branches: string[] }, CleanupResult>;
   undo: Asking<Repo, { status: 'undone'; branches: string[] }>;
-  stashSave: Action<Repo & { message?: string }, Status<'stashed'>>;
+  /** Without `paths`, everything. */
+  stashSave: Action<Repo & { message?: string; paths?: string[] }, Status<'stashed'>>;
   stashApply: Action<OnStash, Status<'restored'>>;
   stashPop: Action<OnStash, Status<'restored'>>;
   stashDrop: Asking<OnStash, Status<'dropped'>>;

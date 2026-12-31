@@ -56,7 +56,7 @@ button.danger { background: var(--stuck); border-color: var(--stuck); color: var
 button.danger-text { color: var(--stuck); }
 button.quiet { background: none; color: var(--track); padding-inline: 8px; }
 button.more { font-weight: 700; line-height: 1; padding: 6px 8px; }
-input[type=text], input[type=search], select, textarea { padding: var(--control) 8px; border: 1px solid var(--edge); border-radius: 7px; background: var(--panel); min-width: 0; max-width: 100%; }
+input[type=text], input[type=date], input[type=search], select, textarea { padding: var(--control) 8px; border: 1px solid var(--edge); border-radius: 7px; background: var(--panel); min-width: 0; max-width: 100%; }
 select { appearance: base-select; display: inline-flex; align-items: center; gap: 8px; min-height: calc(1.45rem + 2 * var(--control) + 2px); cursor: pointer; }
 select:hover { border-color: var(--track); }
 select::picker-icon { content: ""; width: 7px; height: 7px; border: solid var(--soft); border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); margin-inline: auto 3px; flex: none; }
@@ -144,6 +144,12 @@ article > .panel { flex: 1; min-height: 0; display: flex; flex-direction: column
 .current .branch-name { font-weight: 650; }
 .here { color: var(--track); font-size: 0.9286rem; }
 .branches .soft, .sync { white-space: nowrap; flex: none; }
+.branches .tag-subject { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+button.request { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; flex: none; } button.request .mark { margin: 0; }
+.request-problem { margin: 0 0 8px; overflow-wrap: anywhere; }
+.commit-actions { margin: 6px 0; }
+.history-filter { margin-bottom: 8px; } .history-filter .inline { margin: 0; } .history-filter input[type=text] { width: 170px; }
+.shortcuts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 20px; margin: 0; } .shortcuts dt { font-weight: 600; } .shortcuts dd { margin: 0; }
 .when { width: 84px; text-align: right; }
 .sync { display: inline-flex; gap: 6px; font-variant-numeric: tabular-nums; font-weight: 600; }
 .ahead { color: var(--track); }
@@ -292,6 +298,7 @@ button[aria-pressed=true]:hover:not(:disabled) { background: var(--track); }
 div.commit-row:hover { background: none; }
 .cleanup { max-height: 50vh; overflow-y: auto; } .cleanup small { display: block; } .cleanup label:has(:disabled) { opacity: .7; }
 .work-days { display: grid; gap: 16px; min-height: 220px; align-content: start; } .work-days div { margin-top: 6px; } .work-days b { font-weight: 600; } .work-days li { list-style: disc; margin-left: 20px; }
+.i-tag { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.500 2.500h5l6 6-5 5-6-6z'/%3E%3Cpath d='M5.500 5.500h.01'/%3E%3C/svg%3E"); }
 .i-commit { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.500 8h3.500M11 8h3.500M8 5a3 3 0 1 0 0 6a3 3 0 0 0 0-6'/%3E%3C/svg%3E"); }
 .i-search { --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 2.500a4.500 4.500 0 1 0 0 9a4.500 4.500 0 0 0 0-9M10.300 10.300 13.500 13.500'/%3E%3C/svg%3E"); }
 .diff .pick { display: flex; align-items: center; gap: 8px; cursor: pointer; } .diff .pick input { width: 14px; height: 14px; }
@@ -314,4 +321,5 @@ dialog.palette { width: min(620px, calc(100vw - 32px)); margin-top: 12vh; }
 .g4 { --line: light-dark(#a8255f, #ff8fc0); } .g5 { --line: light-dark(#0f6b6b, #5fd0ca); } .g6 { --line: light-dark(#7a5b00, #f2d05a); } .g7 { --line: light-dark(#4b5b6e, #b4c0ce); }
 .names { display: inline-flex; gap: 4px; flex: 0 1 auto; min-width: 0; max-width: 60%; overflow: hidden; }
 .tip { padding: 0 7px; border-radius: 9px; border: 1px solid var(--edge); font-size: .8571rem; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 34px; }
+.tip.tag { border-radius: 3px; color: var(--done); border-color: var(--done); }
 .tip.local { background: var(--fill); } .tip.current { background: var(--track); border-color: var(--track); color: var(--on-track); font-weight: 600; } .tip.remote { color: var(--waiting); border-style: dashed; }

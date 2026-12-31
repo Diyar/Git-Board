@@ -30,17 +30,18 @@ export const graphCell = (row: GraphRow, lanes: number, isMerge: boolean, isHere
     svg('circle', { class: `${tone(row)}${isMerge ? ' joined' : ''}${isHere ? ' here' : ''}`, cx: own, cy: MIDDLE, r: isHere ? 5 : isMerge ? 3.5 : 4 }));
 };
 
-/** The branches whose latest commit is this one. A remote copy at the same commit isn't named again. */
+type TipKind = 'current' | 'local' | 'remote' | 'tag';
+/** The branches whose latest commit is this one, and its tags. A remote copy at the same commit isn't named again. */
 export const branchNames = (state: RepoView) => {
-  const names = new Map<string, { name: string; kind: 'current' | 'local' | 'remote' }[]>();
-  const add = (oid: string, name: string, kind: 'current' | 'local' | 'remote') => names.set(oid, [...(names.get(oid) ?? []), { name, kind }]);
+  const names = new Map<string, { name: string; kind: TipKind }[]>();
+  const add = (oid: string, name: string, kind: TipKind) => names.set(oid, [...(names.get(oid) ?? []), { name, kind }]);
   for (const b of [...state.branches].sort((a, b) => Number(b.current) - Number(a.current))) add(b.oid, b.name, b.current ? 'current' : 'local');
   for (const r of state.remoteBranches) if (!state.branches.some((b) => b.oid === r.oid && (b.upstreamRef === r.ref || b.name === r.short))) add(r.oid, r.name, 'remote');
-  return (oid: string) => {
-    const found = names.get(oid);
-    if (!found) return null;
+  return (oid: string, tags: string[] = []) => {
+    const found = [...(names.get(oid) ?? []), ...tags.map((name) => ({ name, kind: 'tag' as TipKind }))];
+    if (!found.length) return null;
     const shown = found.slice(0, 3);
     return h('span', { class: 'names', title: found.length > 3 ? found.map((n) => n.name).join(', ') : null },
-      shown.map(({ name, kind }) => h('span', { class: `tip ${kind}`, dir: 'auto', title: kind === 'current' ? 'The branch you are on' : kind === 'remote' ? 'On the remote' : null }, name)), found.length > 3 && h('span', { class: 'soft' }, `+${found.length - 3}`));
+      shown.map(({ name, kind }) => h('span', { class: `tip ${kind}`, dir: 'auto', title: kind === 'current' ? 'The branch you are on' : kind === 'remote' ? 'On the remote' : kind === 'tag' ? 'Tag' : null }, name)), found.length > 3 && h('span', { class: 'soft' }, `+${found.length - 3}`));
   };
 };

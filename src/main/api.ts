@@ -14,7 +14,12 @@ import { fileHistory, listFiles } from './git/file-history';
 import { startOver } from './git/remembered';
 import { finished, deleteBranches } from './git/cleanup';
 import { myWork } from './git/my-work';
-import { pullRequestUrl } from './pull-request';
+import { createTag, deleteTag, pushTag, readTags, tagsOnRemote } from './git/tags';
+import { revert } from './git/revert';
+import { clone, withoutLogin } from './git/clone';
+import { ignore } from './git/ignore';
+import { commitUrl, pullRequestUrl } from './pull-request';
+import { isKnownHost, loginFor, pullRequests, type Request } from './hosts';
 import { discover } from './discover';
 import { noUpdates, RELEASES, type Updates } from './update';
 import { PROVIDERS } from './ai/providers';
@@ -23,7 +28,7 @@ import type { Config } from './config';
 import type { Picked, Target } from './git/actions';
 import type { Generate, Providers } from './ai/providers';
 import type { KeyStore } from './ai/keys';
-import type { Answer, ApiName, Branch, Change, Confirm, Emit, Handlers, Prefs, ProviderId, Run } from '../shared/types';
+import type { Answer, ApiName, Branch, Change, Confirm, Emit, Handlers, Prefs, ProviderId, PullRequest, Run } from '../shared/types';
 
 export interface Dialogs {
   pickFolder(title: string): Promise<string | null>;
@@ -36,7 +41,7 @@ export interface Dialogs {
   copyText(text: string): void;
   notify(title: string, body: string): void;
 }
-interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates }
+interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates; request?: Request }
 
 const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
@@ -45,7 +50,7 @@ const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
  * Every action the window may ask for, by name. Returns `call(name, args)`, which never throws:
  * it answers { ok, value } or { ok: false, error }. A value with `confirm` means nothing was done yet.
  */
-const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates }: Parts) => {
+const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates, request }: Parts) => {
   const target = (id: string): Target => { const r = config.repo(id); return { path: r.path, remote: r.remote }; };
   const busyRepos = new Set<string>();
   const act = <T>(id: string, action: (repo: Target) => Promise<T>) => enqueue(config.repo(id).path, async () => {
@@ -102,6 +107,10 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     if (waiting.length < run.changed.length) keepRun(id, { ...run, changed: waiting });
   };
 
+  const addressOf = async (repo: Target) => (repo.remote ? (await git(repo.path, ['remote', 'get-url', repo.remote], { quiet: true })).stdout.trim() : fail('NO_REMOTE', 'This repo has no remote.'));
+  /** The last pull requests read per repo, so the window can only open pages that came from the git host. */
+  const listed = new Map<string, PullRequest[]>();
+
   const asking = new Map<string, AbortController>();
   const aiOptions = async (provider: ProviderId | 'none' = config.data.ai.provider) => {
     const { models, baseURL } = config.data.ai;
@@ -155,6 +164,21 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       const folder = await dialogs.pickFolder('Choose a repo, or a folder that contains repos');
       return folder ? { folder, found: await discover(folder) } : null;
     },
+    pickFolder: ({ title }) => dialogs.pickFolder(String(title)),
+    cloneRepo: async ({ workspaceId, address, folder }) => {
+      config.workspace(workspaceId); // before the long wait, not after it
+      const repo = await toEntry(await clone(address, folder));
+      config.addRepo(workspaceId, repo);
+      return { name: repo.name };
+    },
+    workspaceAddresses: async ({ workspaceId }) => {
+      const addresses: string[] = [];
+      const without: string[] = [];
+      for (const id of config.workspace(workspaceId).repoIds) {
+        try { addresses.push(withoutLogin(await addressOf(target(id)))); } catch { without.push(config.repo(id).name); }
+      }
+      return { addresses, without };
+    },
     addRepos: async ({ workspaceId, paths }) => {
       for (const p of paths) config.addRepo(workspaceId, await toEntry(p));
     },
@@ -180,6 +204,27 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       for (const name of [from, into]) if (!refs.some((r) => r.ref === `refs/remotes/${remote}/${name}`)) fail('NO_BRANCH', `“${name}” is not on the remote yet. Push it first.`);
       const address = (await git(repoPath, ['remote', 'get-url', remote], { quiet: true })).stdout.trim();
       await dialogs.openLink(pullRequestUrl(address, from, into) ?? fail('NO_HOST', 'Git Board knows the pull request pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.'));
+    },
+    pullRequests: async ({ repoId }) => {
+      const repo = target(repoId);
+      if (!config.data.prefs.pullRequests || !repo.remote) return { status: 'off' };
+      try {
+        const address = await addressOf(repo);
+        if (!isKnownHost(address)) return { status: 'off' };
+        const branches = (await read.readRefs(repo.path)).filter((r) => r.ref.startsWith('refs/heads/')).map((r) => r.ref.slice(11));
+        const login = await loginFor(repo.path, address) ?? fail('NO_LOGIN', 'Git has no saved sign-in for this remote that Git Board can use. Fetching over https once usually saves one.');
+        const list = await pullRequests({ address, login, branches, request });
+        listed.set(repoId, list);
+        return { status: 'ok', list };
+      } catch (e) { return { status: 'problem', message: messageOf(e) }; }
+    },
+    showPullRequest: async ({ repoId, number }) => { await dialogs.openLink((listed.get(repoId)?.find((p) => p.number === number) ?? fail('NO_PAGE', 'That pull request is no longer open.')).url); },
+    openCommit: async ({ repoId, oid }) => {
+      const repo = target(repoId);
+      const page = commitUrl(await addressOf(repo), checkOid(oid)) ?? fail('NO_HOST', 'Git Board knows the commit pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.');
+      const { stdout } = await git(repo.path, ['for-each-ref', '--count=1', `--contains=${oid}`, '--format=%(refname)', `refs/remotes/${repo.remote}/`], { quiet: true });
+      if (!stdout.trim()) fail('NOT_PUSHED', 'This commit is not on the remote yet, so it has no page there.');
+      await dialogs.openLink(page);
     },
     copyText: ({ text }) => dialogs.copyText(String(text)),
     notify: ({ title, body }) => { if (config.data.prefs.notify) dialogs.notify(String(title), String(body)); },
@@ -209,7 +254,9 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     },
     fileDiff: async ({ repoId, path: file }) => { const p = config.repo(repoId).path; return read.fileDiff(p, await findChange(p, file)); },
     log: ({ repoId, ref, skip, notIn, search }) => read.log(config.repo(repoId).path, ref, { skip, notIn, search }),
-    history: ({ repoId, ref, side, skip, search }) => history(config.repo(repoId).path, ref, { side, skip, search }),
+    history: ({ repoId, ref, side, skip, search, filter }) => history(config.repo(repoId).path, ref, { side, skip, search, filter }),
+    tags: ({ repoId }) => readTags(config.repo(repoId).path),
+    tagsOnRemote: ({ repoId }) => tagsOnRemote(target(repoId)),
     compare: ({ repoId, from, into }) => compare(config.repo(repoId).path, from, into),
     compareDiff: ({ repoId, from, into, path: file, was }) => compareDiff(config.repo(repoId).path, from, into, file, was),
     lastCommit: ({ repoId }) => actions.lastCommit(target(repoId)),
@@ -232,12 +279,38 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     switchTo: ({ repoId, branch, stashFirst }) => act(repoId, (r) => actions.switchTo(r, branch, { stashFirst })),
     switchToRemote: ({ repoId, branch, stashFirst }) => act(repoId, (r) => actions.switchToRemote(r, branch, { stashFirst })),
     createBranch: ({ repoId, name, from }) => act(repoId, (r) => actions.createBranch(r, name, from)),
+    renameBranch: ({ repoId, branch, name }) => {
+      if (unfinished(repoId)) fail('UNFINISHED', 'A merge is still unfinished in this repo. Finish or stop it first.');
+      return act(repoId, async (r) => {
+        const done = await actions.renameBranch(r, branch, name);
+        config.renameBranch(repoId, branch, done.branch);
+        return done;
+      });
+    },
+    createTag: ({ repoId, name, from, message }) => {
+      if (!/^refs\/(heads|remotes)\//.test(from)) checkOid(from);
+      return act(repoId, (r) => createTag(r, name, from, message));
+    },
+    pushTag: ({ repoId, tag }) => act(repoId, (r) => pushTag(r, tag)),
+    deleteTag: ({ repoId, tag, confirmed }) => confirmed ? act(repoId, (r) => deleteTag(r, tag))
+      : confirm(`Delete the tag “${tag}”?`, 'This deletes the tag on this computer only. If the remote has it too, a later fetch can bring it back.', 'Delete tag'),
+    revertCommit: async ({ repoId, oid, confirmed }) => {
+      if (confirmed) return undoable(repoId, 'Revert', (r) => revert(r, checkOid(oid)));
+      const { path: repoPath } = config.repo(repoId);
+      const [state, isMerge] = await Promise.all([read.readRepo(repoPath), git(repoPath, ['show', '-s', '--format=%P', checkOid(oid)], { quiet: true }).then((r) => r.stdout.trim().includes(' '))]);
+      return confirm('Revert this commit?', `This adds a new commit to “${state.head?.branch ?? 'the current branch'}” that takes these changes back. The old commit stays in the history, and nothing is pushed.${
+        isMerge ? ' This is a merge: merging the same branch again later won’t bring its changes back, unless you revert the revert.' : ''}`, 'Revert');
+    },
+    ignoreFile: ({ repoId, path: file, what }) => act(repoId, async (r) => {
+      if (!(await findChange(r.path, file)).untracked) fail('TRACKED', 'Git already keeps track of that file, so ignoring it has no effect.');
+      return ignore(r, file, what);
+    }),
     deleteBranch: ({ repoId, branch, confirmed }) => confirmed ? undoable(repoId, 'Delete branch', (r) => actions.deleteBranch(r, branch))
       : confirm(`Delete “${branch}”?`, 'This deletes the local branch only. Its copy on the remote stays.', 'Delete branch'),
     deleteBranches: ({ repoId, branches }) => {
       const keep = branches.filter((b) => needed(repoId).includes(b));
       if (keep.length) fail('NEEDED', `${listNames(keep)} is protected or used in a merge sequence, so nothing was deleted.`);
-      return undoable(repoId, 'Clean up branches', (r) => deleteBranches(r, branches));
+      return undoable(repoId, 'Clean up branches', (r) => deleteBranches(r, branches, needed(repoId)));
     },
     undo: async ({ repoId, confirmed }) => {
       if (unfinished(repoId)) fail('UNFINISHED', 'A merge is still unfinished in this repo. Finish or stop it first.');
@@ -264,7 +337,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       if (operation === 'merge') fail('BUSY', 'A merge is in progress. Finish or stop it before committing.');
       return actions.commit(r, choose(changes, paths, parts), message);
     }, true),
-    stashSave: ({ repoId, message }) => act(repoId, (r) => actions.stashSave(r, message)),
+    stashSave: ({ repoId, message, paths }) => act(repoId, async (r) => actions.stashSave(r, message, paths && ((await read.readRepo(r.path)).changes ?? []).filter((c) => paths.includes(c.path)))),
     stashApply: ({ repoId, oid }) => act(repoId, async (r) => actions.stashApply(r, await findStash(r.path, oid))),
     stashPop: ({ repoId, oid }) => act(repoId, async (r) => actions.stashPop(r, await findStash(r.path, oid))),
     stashDrop: ({ repoId, oid, confirmed }) => confirmed ? act(repoId, async (r) => actions.stashDrop(r, await findStash(r.path, oid)))

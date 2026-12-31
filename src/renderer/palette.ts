@@ -18,6 +18,7 @@ const commands = (): Command[] => repoIds().flatMap((id) => {
   if (state?.state !== 'ok') return [];
   return [
     ...TABS.map(([tab, label]) => ({ label: `${label} of ${name}`, run: () => goTo(id, tab) })),
+    { label: `Tags of ${name}`, run: () => goTo(id, 'branches', { scope: 'tags', search: '', tags: null }) },
     { label: `Pull all branches of ${name}`, run: () => pullAll(id) },
     { label: `Compare branches of ${name}`, run: () => compareBranches(id) },
     { label: `File history in ${name}`, run: () => pickFile(id) },
