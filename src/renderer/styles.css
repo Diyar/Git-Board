@@ -80,7 +80,7 @@ body:has(.menu, dialog, select:open) .titlebar { app-region: no-drag; }
 .titlebar h1 { white-space: nowrap; }
 .titlebar select { max-width: 220px; }
 .logo { width: 22px; height: 22px; flex: none; }
-#top .bulk .soft { margin-right: 4px; }
+#top .bulk .soft { margin-right: 4px; } #top .bulk .count { margin-left: auto; }
 #update { grid-row: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 10px; padding: 6px 8px 6px 14px; background: var(--panel); border: 1px solid var(--hairline); border-left: 4px solid var(--track); border-radius: 8px; }
 #update[hidden] { display: none; }
 #board { grid-row: 3; display: flex; gap: 12px; padding: 0 16px 12px; overflow-x: auto; min-height: 0; }
