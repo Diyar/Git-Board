@@ -120,15 +120,15 @@ export const refresh = async (id: string) => {
   seen[id] = text;
   store.repos[id] = state;
   redraw(id);
-  lookAhead(id, state, turn);
+  lookAhead(id, state);
 };
 /** A system notification for when the board isn't in front. The main process checks the setting. */
 export const tell = (title: string, body: string) => { if (!document.hasFocus()) window.board.call('notify', { title, body }); };
 /** Works out expected conflicts after the board is already up to date, because trial merges take a moment. */
-const lookAhead = async (id: string, state: RepoState, turn: number) => {
+const lookAhead = async (id: string, state: RepoState) => {
   const wanted = state.previews?.flat().some((p) => p.count);
   const r = wanted ? await window.board.call('forecast', { repoId: id }) as Answer<StepForecast[][]> : { ok: true as const, value: [] };
-  if (!r.ok || turn < shown[id]) return;
+  if (!r.ok || store.repos[id] !== state) return; // a newer state has its own forecast; reading the same state again starts none
   if (JSON.stringify(store.forecast[id] ?? []) === JSON.stringify(r.value)) { store.forecast[id] = r.value; return; }
   const files = (all: StepForecast[][] = []) => all.flat().flatMap((f) => f?.files ?? []);
   const fresh = store.forecast[id] && files(r.value).filter((f) => !files(store.forecast[id]).includes(f));
