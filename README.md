@@ -109,8 +109,13 @@ Stored in `settings.json`, in `%APPDATA%\Git Board` on Windows, `~/Library/Appli
 
 ## Development
 
-    npm install
-    npm start
+`board.cmd` (Windows) and `board.sh` (macOS, Linux, Git Bash) do everything from one place. Without a command they show a menu:
+
+    .\board setup        install the packages, once
+    .\board run          open Git Board
+    .\board help         all commands
+
+On macOS and Linux, type `./board.sh` instead of `.\board`. The npm commands behind it work too:
 
 | Command | What it does |
 |---|---|
@@ -126,7 +131,12 @@ Stored in `settings.json`, in `%APPDATA%\Git Board` on Windows, `~/Library/Appli
 
 Needs Node 22.18 or newer and git 2.38 or newer. After changing the code, run `npm run build` again if the desktop shortcut starts the built app.
 
-To release, add notes as `docs/releases/v<version>.md` and commit them, then run `npm version patch` (or `minor`) and `git push --follow-tags`. GitHub then tests, builds and publishes it for every system, and installed copies on Windows and Linux update themselves to it. The `latest*.yml` files of a release tell them what to download, so leave those in place.
+To release, work on `dev` with everything committed:
+
+1. `.\board notes` drafts `docs/releases/v<version>.md` from the commits. Rewrite it for users and delete the DRAFT line.
+2. `.\board publish` checks everything, asks you to type the version, runs the tests, sets the version, and pushes `dev`, `main` and the tag. With `--check` it only checks.
+
+Both take the next small version (0.2.0 to 0.2.1); add `big` for 0.3.0. Don't run `npm version` yourself: the next number comes from what is published. GitHub then tests, builds and publishes it for every system, and installed copies on Windows and Linux update themselves to it. The `latest*.yml` files of a release tell them what to download, so leave those in place.
 
 ### Tests
 
