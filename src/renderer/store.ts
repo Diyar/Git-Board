@@ -20,7 +20,6 @@ export type RepoUi = { [K in keyof Slots]?: Slot<Slots[K]> | null } & {
   skip: Set<string>;
   /** Files of which only some blocks go into the next commit. */
   left: LeftOut;
-  sequence: number;
   history: { key: string; rows: MarkedCommit[] | null; more: boolean; counts?: HistoryPage['counts'] } | null;
   /** A full ref, 'all', or every local branch with its remote copy when not set. */
   historyRef?: string;
@@ -76,7 +75,7 @@ export const onChange = (fns: typeof hooks) => Object.assign(hooks, fns);
 export const redraw = (id: string) => hooks.repo(id);
 export const redrawAll = () => hooks.all();
 
-export const uiOf = (id: string): RepoUi => (store.ui[id] ??= { tab: 'changes', scope: 'local', search: '', message: '', skip: new Set(), left: new Map(), sequence: 0, open: null, history: null, stash: null });
+export const uiOf = (id: string): RepoUi => (store.ui[id] ??= { tab: 'changes', scope: 'local', search: '', message: '', skip: new Set(), left: new Map(), open: null, history: null, stash: null });
 /** Empties the commit form of a repo after its commit was made. */
 export const clearCommit = (id: string) => Object.assign(uiOf(id), { message: '', skip: new Set(), left: new Map(), open: null, history: null, fixing: null });
 export const editorName = () => (store.config.prefs.editor === 'cursor' ? 'Grok Build' : 'VS Code');

@@ -5,7 +5,8 @@
 /** One merge of a sequence. Both are full refs, such as refs/heads/dev. */
 export interface Step { from: string; into: string; off?: true }
 export interface Sequence { id: string; name: string; steps: Step[] }
-export interface RepoConfig { id: string; path: string; name: string; remote: string | null; protected: string[]; sequences: Sequence[] }
+/** `sequence` is the id of the chosen one; the first counts when it is not set. */
+export interface RepoConfig { id: string; path: string; name: string; remote: string | null; protected: string[]; sequences: Sequence[]; sequence?: string }
 export interface Workspace { id: string; name: string; repoIds: string[] }
 export interface Prefs {
   autoFetch: boolean;
@@ -179,6 +180,8 @@ export interface Api {
   /** Shows a system notification, if the user wants those. */
   notify: Action<{ title: string; body: string }, void>;
   saveSequences: Action<Repo & { sequences: (Omit<Sequence, 'id'> & { id?: string })[] }, RepoConfig>;
+  /** Remembers which sequence the Merge tab shows. Takes its id. */
+  chooseSequence: Action<Repo & { sequence: string }, RepoConfig>;
   exportSettings: Action<{}, boolean>;
   importSettings: Asking<{}, boolean>;
 

@@ -58,12 +58,16 @@ const cleanSequence = (s: Raw): Sequence => ({
   steps: listOf(s.steps).filter(isObject).flatMap(({ from, into, off }) => (isText(from) && isText(into) ? [{ from, into, ...(off === true && { off }) }] : [])),
 });
 type RepoFields = { path: string } & Partial<Record<Exclude<keyof RepoConfig, 'path'>, unknown>>;
-const cleanRepo = (id: string, r: RepoFields): RepoConfig => ({
-  id, path: r.path, name: isText(r.name) ? r.name : path.basename(r.path),
-  remote: isText(r.remote) ? r.remote : null,
-  protected: listOf(r.protected).filter(isText),
-  sequences: listOf(r.sequences).filter(isObject).map(cleanSequence),
-});
+const cleanRepo = (id: string, r: RepoFields): RepoConfig => {
+  const sequences = listOf(r.sequences).filter(isObject).map(cleanSequence);
+  const chosen = sequences.find((s) => s.id === r.sequence)?.id;
+  return {
+    id, path: r.path, name: isText(r.name) ? r.name : path.basename(r.path),
+    remote: isText(r.remote) ? r.remote : null,
+    protected: listOf(r.protected).filter(isText),
+    sequences, ...(chosen && { sequence: chosen }),
+  };
+};
 /** Keeps only what the app understands, so a hand-edited or imported file can't break it. */
 const normalize = (raw: Raw): BoardConfig => {
   const repos: Record<string, RepoConfig> = {};

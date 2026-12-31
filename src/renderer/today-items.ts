@@ -1,4 +1,5 @@
 import { plural } from './ui.js';
+import { outlook } from './sequence-choice.js';
 import type { RepoState, Sequence, StepForecast } from '../shared/types.js';
 
 /** One line in the Today view. */
@@ -30,9 +31,8 @@ export const todayItems = (state: RepoState, { sequences = [], forecast = [], no
   } else if (state.operation) items.push({ kind: 'operation', tone: 'stuck', tab: 'changes', text: `A ${state.operation} is in progress. Finish it in your editor or terminal.` });
   if (!unfinished) {
     state.previews.forEach((steps, i) => {
-      const count = steps.reduce((sum, s) => sum + s.count, 0);
+      const { count, files } = outlook(steps, forecast?.[i]);
       if (!count) return;
-      const files = (forecast?.[i] ?? []).reduce((sum, f) => sum + (f?.files.length ?? 0), 0);
       items.push({ kind: 'merge', tone: files ? 'stuck' : 'waiting', tab: 'merge', sequence: i,
         text: `${sequences[i]?.name ?? 'Merge sequence'}: ${plural(count, 'commit')} to merge${files ? `, with a conflict in ${plural(files, 'file')} expected` : ''}.` });
     });

@@ -2,7 +2,8 @@ import { h, button, openDialog, ask, asError, toast, plural, type Child } from '
 import { store, uiOf, repoIds, api, run, report, merge, resolveRun, loadConfig, refresh, redraw } from './store.js';
 import { pushMerged } from './push.js';
 import { dragHandle } from './drag.js';
-import type { Branch, RepoView, Step, StepForecast, StepPreview, StepResult, ApiArgs } from '../shared/types.js';
+import { chosenIndex, freeName, summary } from './sequence-choice.js';
+import type { Branch, RepoView, Sequence, Step, StepForecast, StepPreview, StepResult, ApiArgs } from '../shared/types.js';
 
 const short = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, '');
 const LABELS: Record<StepResult['status'], string> = { 'up-to-date': 'Up to date', merged: 'Merged', 'fast-forward': 'Merged', running: 'Merging', conflict: 'Conflict', failed: 'Stopped here', aborted: 'Stopped here', skipped: 'Skipped' };
@@ -36,6 +37,15 @@ const setStep = async (id: string, step: Step, on: boolean) => {
   try { await api('saveSequences', { repoId: id, sequences: store.config.repos[id].sequences }); } catch (e) { toast(asError(e).message, 'error'); await loadConfig(); }
   await refresh(id);
   redraw(id);
+};
+/** Shows another sequence and remembers it for this repo. */
+export const chooseSequence = async (id: string, at: number) => {
+  const repo = store.config.repos[id];
+  const chosen = repo.sequences.at(at)?.id;
+  if (!chosen || chosen === repo.sequence) return;
+  repo.sequence = chosen;
+  redraw(id);
+  try { await api('chooseSequence', { repoId: id, sequence: chosen }); } catch (e) { toast(asError(e).message, 'error'); await loadConfig(); redraw(id); }
 };
 const sameSteps = (a: Step[], b: Step[]) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -71,9 +81,8 @@ export const runNotice = (id: string, state: RepoView) => {
 
 export const sequencePanel = (id: string, state: RepoView) => {
   const repo = store.config.repos[id];
-  const ui = uiOf(id);
-  ui.sequence = Math.min(ui.sequence, Math.max(repo.sequences.length - 1, 0));
-  const seq = repo.sequences.at(ui.sequence); // none when the repo has no sequence yet
+  const at = chosenIndex(repo);
+  const seq = repo.sequences.at(at); // none when the repo has no sequence yet
   const live = store.progress[id] ?? state.run;
   const busy = !!store.busy[id];
   const locked = state.run?.status === 'conflict' || state.run?.status === 'resolving';
@@ -84,20 +93,29 @@ export const sequencePanel = (id: string, state: RepoView) => {
     title: s.off ? 'Turn this step on' : 'Skip this step', 'aria-label': `Merge ${short(s.from)} into ${short(s.into)}`, 'data-key': `step-${i}`, onchange: (e) => setStep(id, seq.steps[i], e.target.checked) }));
   const tell = (i: number): Told => {
     if (steps?.[i].off) return ['off', 'Turned off, will be skipped'];
-    const now = state.previews?.[ui.sequence]?.[i];
-    const ahead = store.forecast[id]?.[ui.sequence]?.[i];
+    const now = state.previews?.[at]?.[i];
+    const ahead = store.forecast[id]?.[at]?.[i];
     if (showing && live.status === 'done' && (now?.count || now?.waits || now?.missing)) return describe(now, ahead); // newer work since that run
     const result = showing && live.results[i];
     if (result) return [TONE[result.status], LABELS[result.status]];
     if (showing && live.status !== 'done') return ['waiting', 'Not started'];
     return describe(now, ahead);
   };
+  // While a run is going or stopped, its own sequence is the one marked.
+  const fixed = locked || !!store.progress[id];
+  const marked = fixed && live && !(seq && sameSteps(live.steps, seq.steps)) ? repo.sequences.findIndex((s) => sameSteps(live.steps, s.steps)) : at;
+  const choice = (s: Sequence, i: number) => {
+    const [tone, text] = summary(s.steps, state.previews?.[i], store.forecast[id]?.[i]);
+    return h('label', { class: 'choice' },
+      h('input', { type: 'radio', name: `sequence-${id}`, checked: i === marked, disabled: fixed, 'data-key': `seq-${i}`, onchange: () => chooseSequence(id, i) }),
+      h('b', { dir: 'auto' }, s.name), h('span', { class: tone }, text));
+  };
   return h('section', { class: 'panel sequence' },
     h('div', { class: 'section-head' }, h('h3', {}, 'Merge sequence'),
-      repo.sequences.length > 1 && h('select', { 'aria-label': 'Sequence', 'data-key': 'seq', disabled: locked, value: String(ui.sequence), onchange: (e) => { ui.sequence = Number(e.target.value); redraw(id); } },
-        repo.sequences.map((s, i) => h('option', { value: String(i) }, s.name))),
-      repo.sequences.length === 1 && h('span', { class: 'soft' }, seq?.name),
-      h('span', { class: 'grow' }), button(seq ? 'Edit' : 'Create sequence', () => editSequences(id), { class: 'quiet', 'data-key': 'edit-seq' })),
+      repo.sequences.length === 1 && h('span', { class: 'soft', dir: 'auto' }, seq?.name),
+      h('span', { class: 'grow' }), seq && button('+ New', () => editSequences(id, true), { class: 'quiet', 'aria-label': 'New sequence', 'data-key': 'new-seq' }),
+      button(seq ? 'Edit' : 'Create sequence', () => editSequences(id), { class: 'quiet', 'data-key': 'edit-seq' })),
+    repo.sequences.length > 1 && h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Merge sequence' }, repo.sequences.map(choice)),
     steps ? line(steps, tell, toggle) : h('p', { class: 'empty' }, 'Save the merges you repeat, then run them all with one button.'),
     runNotice(id, state),
     seq && !locked && button('Run sequence', () => merge(id, seq.steps), { class: `i-run ${state.run?.changed.length ? '' : 'primary'}`, disabled: busy || seq.steps.every((s) => s.off), title: seq.steps.length && seq.steps.every((s) => s.off) ? 'Every step is turned off' : null, 'data-key': 'run-seq' }));
@@ -112,7 +130,7 @@ export const branchOptions = (state: Pick<RepoView, 'branches' | 'remoteBranches
 };
 
 const saveTo = (repoId: string, sequences: ApiArgs<'saveSequences'>['sequences']) => api('saveSequences', { repoId, sequences });
-const editSequences = async (id: string) => {
+const editSequences = async (id: string, startNew = false) => {
   const state = store.repos[id];
   if (state?.state !== 'ok') return;
   const sequences: Parameters<typeof saveTo>[1] = structuredClone(store.config.repos[id].sequences);
@@ -121,7 +139,9 @@ const editSequences = async (id: string) => {
   const newStep = (from?: string): Step => ({ from: from ?? locals[0], into: locals.find((r) => r !== (from ?? locals[0])) ?? locals[0] });
   if (locals.length < 2) { toast('A sequence needs at least two local branches.', 'error'); return; }
   if (!sequences.length) sequences.push({ name: 'My sequence', steps: [newStep()] });
-  let at = Math.min(uiOf(id).sequence, sequences.length - 1);
+  let at = chosenIndex(store.config.repos[id]);
+  const addNew = () => { sequences.push({ name: freeName(sequences.map((s) => s.name)), steps: [newStep()] }); at = sequences.length - 1; };
+  if (startNew) addNew();
   const copies = new Set<string>();
   const body = h('div', { class: 'editor' });
   const draw = () => {
@@ -131,7 +151,7 @@ const editSequences = async (id: string) => {
     body.replaceChildren(
       h('div', { class: 'row' },
         sequences.length > 0 && h('select', { 'aria-label': 'Sequence to edit', value: String(at), onchange: (e) => { at = Number(e.target.value); draw(); } }, sequences.map((s, i) => h('option', { value: String(i) }, s.name || 'Unnamed'))),
-        button('New sequence', () => { sequences.push({ name: `Sequence ${sequences.length + 1}`, steps: [newStep()] }); at = sequences.length - 1; draw(); }),
+        button('New sequence', () => { addNew(); draw(); }),
         seq && button('Delete sequence', () => { sequences.splice(at, 1); at = Math.max(0, at - 1); draw(); }, { class: 'danger-text' })),
       ...(seq ? [
         h('label', { class: 'field' }, 'Name', h('input', { type: 'text', value: seq.name, oninput: (e) => { seq.name = e.target.value; } })),
@@ -156,12 +176,14 @@ const editSequences = async (id: string) => {
     await saveTo(id, sequences);
     for (const o of copies) {
       const { id: _id, ...copy } = sequences[at];
-      await saveTo(o, [...store.config.repos[o].sequences.filter((s) => s.name !== copy.name), copy]);
+      const there = store.config.repos[o].sequences;
+      // Keeps the id of the one it replaces, so that repo's choice stays.
+      await saveTo(o, [...there.filter((s) => s.name !== copy.name), { ...copy, id: there.find((s) => s.name === copy.name)?.id }]);
     }
     return true;
   } });
   if (!saved) return;
-  uiOf(id).sequence = at;
   await loadConfig();
+  await chooseSequence(id, at);
   for (const x of [id, ...copies]) { await refresh(x); redraw(x); }
 };

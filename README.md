@@ -56,7 +56,7 @@ Git Board is built and used on Windows. The macOS and Linux versions are newer a
 - **Selected repos:** the top row of buttons acts on every ticked repo and reports each result. Repos an action doesn't fit are skipped.
 - **Update everything:** in every ticked repo, fetches, pulls every branch that is only behind and runs a merge sequence. A repo that stops at a conflict doesn't hold up the others. One summary at the end, with one button to push what was merged.
 - **Commit in several repos:** Commit in the top row makes one commit per ticked repo, with the same message.
-- **Merge sequence:** saved merge steps, run in order with one button. Pushing is separate.
+- **Merge sequence:** saved merge steps, run in order with one button. Pushing is separate. Save several per repo, such as a daily update and a release: with two or more, the Merge tab lists them with what each would merge now, and remembers the one you choose.
 - **New commits:** click a branch's `↓` count to see only the commits its remote copy has and it doesn't, with a Pull button. Your current branch isn't affected.
 - **Local and remote in History:** Fetch brings in the new commits of every branch without changing yours. History then shows all local branches together with their remote copies, or one branch if you pick it. A commit on one side only says so: `↓ Remote only` is not pulled yet, `↑ Local only` is not pushed yet. The tabs above the list show one side alone. Commits without a mark are on both.
 - **Branch graph:** History draws a line per branch, with curves where branches split and merge, and names the branches at their latest commit. The ring is where you are; a hollow dot is a merge. Untick Graph to hide it. It steps aside while you search or look at one side only.

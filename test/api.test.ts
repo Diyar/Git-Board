@@ -100,3 +100,12 @@ test('a turned-off step into a protected branch does not ask', async () => {
   const r = await ok('runSequence', { repoId: ids[0], steps: [seq[0], { from: 'refs/heads/dev', into: 'refs/heads/main', off: true }] });
   assert.equal(r.status, 'done');
 });
+test('choosing a sequence is saved with the repo; an unknown one is ignored', async () => {
+  const { ok, config, ids } = await setup(makeRepo());
+  await ok('saveSequences', { repoId: ids[0], sequences: [{ name: 'A', steps: seq }, { name: 'B', steps: seq }] });
+  const b = config.repo(ids[0]).sequences[1].id;
+  await ok('chooseSequence', { repoId: ids[0], sequence: b });
+  assert.equal(config.repo(ids[0]).sequence, b);
+  await ok('chooseSequence', { repoId: ids[0], sequence: 'ghost' });
+  assert.equal(config.repo(ids[0]).sequence, undefined);
+});

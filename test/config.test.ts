@@ -86,3 +86,14 @@ test('a repo can move several places at once, and never past the ends', () => {
   c.moveRepo(w.id, a, -1); assert.deepEqual(order(), [b, a, d]);
   c.moveRepo(w.id, a, 5); c.moveRepo(w.id, 'ghost', 1); assert.deepEqual(order(), [b, a, d]);
 });
+test('the chosen sequence is remembered, and forgotten once it is deleted', () => {
+  const c = fresh(); const w = c.addWorkspace('W'); const { id } = c.addRepo(w.id, { path: '/a', name: 'a' });
+  const [one, two] = ['one', 'two'].map((x) => ({ id: x, name: x, steps: [] }));
+  c.updateRepo(id, { sequences: [one, two] });
+  assert.equal('sequence' in c.repo(id), false);
+  c.updateRepo(id, { sequence: 'two' });
+  c.updateRepo(id, { sequences: [{ ...two, name: 'renamed' }, one] });
+  assert.equal(new Config(c.file).repo(id).sequence, 'two');
+  c.updateRepo(id, { sequences: [one] });
+  assert.equal('sequence' in new Config(c.file).repo(id), false);
+});

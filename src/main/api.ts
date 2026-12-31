@@ -184,6 +184,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     copyText: ({ text }) => dialogs.copyText(String(text)),
     notify: ({ title, body }) => { if (config.data.prefs.notify) dialogs.notify(String(title), String(body)); },
     saveSequences: ({ repoId, sequences }) => config.updateRepo(repoId, { sequences }),
+    chooseSequence: ({ repoId, sequence }) => config.updateRepo(repoId, { sequence }),
     exportSettings: async () => {
       const file = await dialogs.saveFile('git-board-settings.json');
       if (file) fs.writeFileSync(file, config.exportText());

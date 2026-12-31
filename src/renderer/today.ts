@@ -1,13 +1,14 @@
 import { h, button } from './ui.js';
 import { store, api, report, loadConfig, uiOf, run, pull, redrawAll, refreshAll } from './store.js';
 import { mayPush } from './push.js';
+import { chooseSequence } from './sequence.js';
 import { todayItems, type TodayItem } from './today-items.js';
 
 export const showToday = (on: boolean) => { store.today = on; redrawAll(); refreshAll(); };
 const open = async (workspaceId: string, id: string, item?: TodayItem) => {
   if (store.config.activeWorkspace !== workspaceId) { await report(api('selectWorkspace', { workspaceId })); await loadConfig(); }
   if (item?.tab) uiOf(id).tab = item.tab;
-  if (item?.sequence !== undefined) uiOf(id).sequence = item.sequence;
+  if (item?.sequence !== undefined) await chooseSequence(id, item.sequence);
   store.collapsed.delete(id);
   showToday(false);
   document.querySelector(`[data-repo="${CSS.escape(id)}"]`)?.scrollIntoView({ inline: 'nearest' });
