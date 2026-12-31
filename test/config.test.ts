@@ -18,7 +18,7 @@ test('starts empty and survives a reload', () => {
 test('one repo can be in two workspaces and is stored once', () => {
   const c = fresh(); const a = c.addWorkspace('A'); const b = c.addWorkspace('B');
   const r1 = c.addRepo(a.id, { path: 'C:\\x\\Shop', name: 'shop' });
-  const r2 = c.addRepo(b.id, { path: 'c:\\x\\shop\\', name: 'shop' });
+  const r2 = c.addRepo(b.id, { path: process.platform === 'win32' ? 'c:\\x\\shop\\' : 'C:\\x\\Shop/', name: 'shop' });
   assert.equal(r1.id, r2.id);
   c.removeRepo(a.id, r1.id);
   assert.ok(c.data.repos[r1.id]);

@@ -17,7 +17,10 @@ test('knows when only the remote copy of a branch has it, and lists remote-only 
   assert.deepEqual(status(p), { dev: 'remote', main: 'missing' }); assert.deepEqual(p.remoteOnly, ['origin/release']);
 });
 test('brings a commit to a branch in the background, keeping author and message', async () => {
-  const { repo, fix } = setup(); sh(repo, 'commit', '-q', '--amend', '--no-edit', '--author=Other Person <o@example.invalid>', '--date=2020-01-02T03:04:05Z'); const c = tip(repo, 'HEAD');
+  const { repo, fix } = setup();
+  process.env.GIT_COMMITTER_DATE = '2020-01-02T03:04:05Z'; // made in the same second, the copy would be the very same commit
+  try { sh(repo, 'commit', '-q', '--amend', '--no-edit', '--author=Other Person <o@example.invalid>', '--date=2020-01-02T03:04:05Z'); } finally { delete process.env.GIT_COMMITTER_DATE; }
+  const c = tip(repo, 'HEAD');
   write(repo, 'base.txt', 'wip\n'); const old = tip(repo, 'prod'); const r = await bring(R(repo), c, 'prod');
   assert.equal(r.status, 'brought'); assert.equal(sh(repo, 'show', 'prod:fix.txt'), 'fixed'); assert.equal(sh(repo, 'log', '-1', '--format=%P', 'prod'), old);
   assert.equal(sh(repo, 'log', '-1', '--format=%an|%ae|%aI|%B', 'prod'), 'Other Person|o@example.invalid|2020-01-02T03:04:05Z|Fix it\n\nBecause.');
