@@ -213,7 +213,7 @@ if (!options.shots) {
 /** Talks to the window the way developer tools do. */
 const connect = async () => {
   const file = path.join(env.GIT_BOARD_DATA!, 'DevToolsActivePort');
-  for (let tries = 0; tries < 150; tries++) {
+  for (let tries = 0; tries < 300; tries++) {
     try {
       const port = fs.readFileSync(file, 'utf8').split('\n')[0];
       const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
@@ -222,7 +222,7 @@ const connect = async () => {
     } catch { /* still starting */ }
     await new Promise((r) => setTimeout(r, 200));
   }
-  throw new Error('The window did not open within 30 seconds.');
+  throw new Error('The window did not open within a minute.');
 };
 const shots = path.resolve(options.shots);
 fs.mkdirSync(shots, { recursive: true });
@@ -244,8 +244,8 @@ try {
     return result.value;
   };
   const until = async (code: string) => {
-    for (let tries = 0; tries < 100; tries++) { if (await page(code)) return; await new Promise((r) => setTimeout(r, 100)); }
-    throw new Error(`Waited 10 seconds for ${code}`);
+    for (let tries = 0; tries < 300; tries++) { if (await page(code)) return; await new Promise((r) => setTimeout(r, 100)); }
+    throw new Error(`Waited 30 seconds for ${code}`);
   };
   const click = async (selector: string) => { await until(`!!document.querySelector(${JSON.stringify(selector)})`); await page(`document.querySelector(${JSON.stringify(selector)}).click()`); };
   const inRepo = (repo: string, key: string) => `[data-repo="${repo}"] [data-key="${key}"]`;
@@ -278,5 +278,9 @@ try {
 } catch (e) { failure = e; }
 app.kill();
 await closed;
-if (failure) { console.error(failure); process.exit(1); }
+if (failure) {
+  console.error(failure);
+  if (process.env.CI) console.log(`::error::${String(failure).replaceAll('%', '%25').replaceAll('\n', '%0A')}`);
+  process.exit(1);
+}
 process.exit(0);
