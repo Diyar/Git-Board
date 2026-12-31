@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { pick } from './pick.mts';
 import { draftNotes, isDraft, latest, next, sizeOf, type Size } from './release-parts.mts';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -127,7 +128,8 @@ const commands: Command[] = [
   { name: 'installers', does: 'Make the installers for this system in dist, to try them', run: () => building(() => npm('run dist')) },
   { name: 'version', does: 'Show the published version, the next one and what is new', run: showVersion },
   { name: 'notes', takes: '[small|big|major]', does: 'Draft the release notes of the next version', run: (args) => writeNotes(sized(args)) },
-  { name: 'publish', takes: '[small|big|major] [--check]', does: 'Release the next version. Asks first; --check only checks', run: (args) => publish(sized(args), args.includes('--check')) },
+  { name: 'check', takes: '[small|big|major]', does: 'Check if the next version is ready to publish. Changes nothing', run: (args) => publish(sized(args), true) },
+  { name: 'publish', takes: '[small|big|major] [--check]', does: 'Release the next version to everyone. Asks first', run: (args) => publish(sized(args), args.includes('--check')) },
   { name: 'shortcut', does: 'Put a shortcut on the desktop (Windows only)', run: () => npm('run shortcut') },
   { name: 'setup', does: 'Install the packages the project needs', run: () => npm('install') },
 ];
@@ -146,14 +148,24 @@ const attempt = async (work: () => Promise<unknown>) => {
     return false;
   }
 };
+/** Which version a release gets, chosen by its number. */
+const pickSize = () => {
+  const { published } = versions();
+  const says: [Size, string][] = [['small', 'Small update, for most releases'], ['big', 'Big update'], ['major', 'Major version']];
+  return pick(`Which version? Published now: ${published}`, says.map(([size, text]) => ({ label: `${next(published, size).padEnd(9)}${text}`, value: size })));
+};
 const menu = async () => {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) { help(); return; } // no keyboard to choose with
+  let last = 0;
   for (;;) {
-    console.log(`\nGit Board\n\n${commands.map((c, i) => `  ${String(i + 1).padStart(2)}  ${c.name.padEnd(12)}${c.does}`).join('\n')}\n`);
-    const typed = await question('Number or name, or Enter to quit: ');
-    if (!typed) return;
-    const name = commands[Number(typed) - 1]?.name ?? typed;
-    const size = ['notes', 'publish'].includes(name) ? [await question('Size: small, big or major? Enter for small: ') || 'small'] : [];
-    await attempt(() => start(name, size));
+    const at = await pick('Git Board    Up and Down to move, Enter to choose, Esc to quit', [...commands.map((c, i) => ({ label: `${c.name.padEnd(12)}${c.does}`, value: i })), { label: 'quit', value: -1 }], { start: last });
+    if (at === undefined || at < 0) return;
+    last = at;
+    const { name, takes } = commands[at];
+    await attempt(async () => {
+      const size = takes ? await pickSize() : undefined;
+      if (!takes || size) await start(name, size ? [size] : []);
+    });
   }
 };
 
