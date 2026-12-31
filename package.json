@@ -1,7 +1,7 @@
 {
   "name": "git-board",
   "productName": "Git Board",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "See and manage the branches of all your git repos in one window",
   "main": "out/src/main/main.js",
