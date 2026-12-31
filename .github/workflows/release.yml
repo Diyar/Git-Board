@@ -1,8 +1,9 @@
 # Tests and builds on every system. A tag such as v0.1.0 also publishes the installers as a release.
+# A push to try/windows, try/mac or try/linux only builds for that system, to try it. “board publish” does that.
 name: Build
 on:
   push:
-    branches: [main, 'release/**']
+    branches: [main, 'release/**', 'try/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -13,11 +14,33 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      systems: ${{ steps.choose.outputs.systems }}
+    steps:
+      - id: choose
+        shell: bash
+        run: |
+          node -e '
+            const all = [
+              { os: "windows-latest", name: "windows", app: "dist/win-unpacked/Git Board.exe" },
+              { os: "macos-latest", name: "mac", app: "dist/mac-arm64/Git Board.app/Contents/MacOS/Git Board" },
+              { os: "ubuntu-latest", name: "linux", app: "dist/linux-unpacked/git-board" },
+            ];
+            const only = /^refs\/heads\/try\/(.+)$/.exec(process.env.GITHUB_REF)?.[1];
+            const systems = only ? all.filter((s) => s.name === only) : all;
+            if (!systems.length) throw new Error("There is no system called " + only);
+            console.log("systems=" + JSON.stringify(systems));
+          ' >> "$GITHUB_OUTPUT"
+
   test:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -29,13 +52,11 @@ jobs:
         shell: bash
 
   build:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-latest, name: windows, app: 'dist/win-unpacked/Git Board.exe' }
-          - { os: macos-latest, name: mac, app: 'dist/mac-arm64/Git Board.app/Contents/MacOS/Git Board' }
-          - { os: ubuntu-latest, name: linux, app: dist/linux-unpacked/git-board }
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:

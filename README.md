@@ -136,6 +136,8 @@ To release, work on `dev` with everything committed:
 1. `.\board notes` drafts `docs/releases/v<version>.md` from the commits. Rewrite it for users and delete the DRAFT line.
 2. `.\board publish` checks everything, asks you to type the version, runs the tests, sets the version, and pushes `dev`, `main` and the tag. `.\board check` only does the checks.
 
+To try an installer without releasing, choose one system under `publish` or `installers`, or type `.\board installers windows`. Your own system is built on your computer. The others are built by GitHub, from a branch such as `try/mac` that is replaced each time; download the result from the run's page. A real release is always made for every system, because installed copies on all of them look for it.
+
 Both take the next small version (0.2.0 to 0.2.1); add `big` for 0.3.0. Don't run `npm version` yourself: the next number comes from what is published. GitHub then tests, builds and publishes it for every system, and installed copies on Windows and Linux update themselves to it. The `latest*.yml` files of a release tell them what to download, so leave those in place.
 
 ### Tests

@@ -4,7 +4,13 @@ export interface Choice<T> { label: string; value: T }
 type Input = NodeJS.ReadableStream & { setRawMode?: (on: boolean) => unknown };
 type Output = NodeJS.WritableStream & { columns?: number };
 
-/** A list to choose from with the arrow keys and Enter. Gives nothing after Esc, q or Ctrl+C. */
+/** Stops listening to the keys, so that something else can read the keyboard, or the program can end. */
+export const release = (input: Input = process.stdin) => { input.setRawMode?.(false); input.pause(); };
+
+/**
+ * A list to choose from with the arrow keys and Enter. Gives nothing after Esc, q or Ctrl+C.
+ * Call `release` when no other list follows. Stopping and starting again between two lists leaves the keyboard dead on Windows.
+ */
 export const pick = <T,>(title: string, choices: Choice<T>[], { start = 0, input = process.stdin, output = process.stdout }: { start?: number; input?: Input; output?: Output } = {}) =>
   new Promise<T | undefined>((resolve) => {
     let at = start;
@@ -13,8 +19,6 @@ export const pick = <T,>(title: string, choices: Choice<T>[], { start = 0, input
       + choices.map((c, i) => `\x1b[2K${i === at ? `\x1b[7m${fit(`> ${c.label} `)}\x1b[0m` : fit(`  ${c.label}`)}\n`).join(''));
     const done = (value?: T) => {
       input.off('keypress', onKey);
-      input.setRawMode?.(false);
-      input.pause();
       output.write('\x1b[?25h\n');
       resolve(value);
     };
