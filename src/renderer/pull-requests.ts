@@ -1,6 +1,7 @@
 import { h, button } from './ui.js';
-import { store, api, report, redraw, shownIds } from './store.js';
+import { store, api, report, redraw, shownIds, tell } from './store.js';
 import { requestText } from './today-items.js';
+import { requestNews } from './news.js';
 
 const readAt: Partial<Record<string, number>> = {};
 /** Reads pull requests again where that was some time ago, or everywhere with `now`. Failures are kept to show in place, not as messages. */
@@ -17,6 +18,9 @@ export const readPullRequests = async ({ now = false, ids = shownIds() }: { now?
     readAt[id] = Date.now();
     const found = await api('pullRequests', { repoId: id }).catch(() => undefined);
     if (!found || JSON.stringify(store.requests[id]) === JSON.stringify(found) || !store.config.repos[id]) return;
+    const old = store.requests[id];
+    const news = found.status === 'ok' ? requestNews(old?.status === 'ok' ? old.list : undefined, found.list) : [];
+    if (news.length) tell(`${store.config.repos[id].name}: pull requests`, news.slice(0, 3).join('\n') + (news.length > 3 ? `\nand ${news.length - 3} more` : ''));
     store.requests[id] = found;
     redraw(id);
   }));

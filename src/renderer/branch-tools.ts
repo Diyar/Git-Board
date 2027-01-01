@@ -1,13 +1,14 @@
-import { h, button, ago, plural, openDialog, diffView, asError, toast } from './ui.js';
+import { h, button, ago, plural, openDialog, asError, toast } from './ui.js';
 import { store, api, act, run, report } from './store.js';
+import { diffView } from './diff.js';
 import { pushBranch } from './push.js';
 import { branchOptions } from './sequence.js';
 import { KIND } from './work.js';
-import type { Comparison, RepoView } from '../shared/types.js';
+import type { CleanupBranch, Comparison, RepoView } from '../shared/types.js';
 
 const stateOf = (id: string): RepoView | null => { const s = store.repos[id]; return s?.state === 'ok' ? s : null; };
 /** The branch work usually ends up in: the remote's default one, or a protected one. */
-const mainBranch = (id: string, state: RepoView) => {
+export const mainBranch = (id: string, state: RepoView) => {
   const { remote, protected: kept } = store.config.repos[id];
   return (remote && state.defaultBranches[remote]) || kept[0] || state.branches[0]?.name;
 };
@@ -50,7 +51,7 @@ export const compareBranches = async (id: string, from?: string) => {
       if (place.childNodes.length) { place.replaceChildren(); open.setAttribute('aria-expanded', 'false'); return; }
       open.setAttribute('aria-expanded', 'true');
       place.replaceChildren(diffView(null));
-      try { place.replaceChildren(diffView(await api('compareDiff', { repoId: id, from: ref, into, path: f.path, was: f.from }))); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
+      try { place.replaceChildren(diffView(await api('compareDiff', { repoId: id, from: ref, into, path: f.path, was: f.from }), { path: f.path })); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
     }, { class: 'file', 'aria-expanded': 'false' });
     return h('li', {}, open, place);
   }));
@@ -76,23 +77,32 @@ export const compareBranches = async (id: string, from?: string) => {
     h('div', { class: 'row compare-head' }, h('span', {}, 'What'), a, h('span', {}, 'has that'), b, h('span', {}, 'doesn’t'), button('Swap', () => { [a.value, b.value] = [b.value, a.value]; load(); })), result] });
 };
 
-export const cleanUp = async (id: string) => {
-  const chosen = new Set<string>();
-  const found = await run(id, 'Looking for finished branches', 'cleanupList');
-  if (!found) return;
-  if (!found.length) { toast('No finished branches here. Every branch has work of its own or is in use.'); return; }
-  const why = (b: typeof found[number]) => (b.mergedInto || b.copiedInto ? `${b.gone ? 'Deleted on the remote. ' : ''}${b.mergedInto ? `All its commits are in ${b.mergedInto}` : `All its changes are in ${b.copiedInto}, in other commits, as after a squash merge`}` : 'Deleted on the remote, but its commits are in no other branch, so it stays');
-  const done = await openDialog({ title: `Clean up branches in ${store.config.repos[id].name}`, action: 'Delete ticked branches', danger: true, body: [
+/** Lists finished branches of one or several repos, and deletes the ticked ones. */
+export const cleanUp = async (...ids: string[]) => {
+  const lists = await Promise.all(ids.map(async (id) => ({ id, chosen: new Set<string>(), found: await run(id, 'Looking for finished branches', 'cleanupList') ?? null })));
+  if (lists.every((l) => !l.found)) return;
+  const shown = lists.flatMap(({ id, chosen, found }) => (found?.length ? [{ id, chosen, found }] : []));
+  const nameOf = (id: string) => store.config.repos[id].name;
+  if (!shown.length) { toast('No finished branches here. Every branch has work of its own or is in use.'); return; }
+  const why = (b: CleanupBranch) => (b.mergedInto || b.copiedInto ? `${b.gone ? 'Deleted on the remote. ' : ''}${b.mergedInto ? `All its commits are in ${b.mergedInto}` : `All its changes are in ${b.copiedInto}, in other commits, as after a squash merge`}` : 'Deleted on the remote, but its commits are in no other branch, so it stays');
+  const done = await openDialog({ title: `Clean up branches in ${ids.length > 1 ? 'several repos' : nameOf(ids[0])}`, action: 'Delete ticked branches', danger: true, body: [
     h('p', { class: 'soft' }, 'These local branches look finished. Branches on the remote are not touched. Protected branches and those in a merge sequence are not listed.'),
-    h('ul', { class: 'cleanup' }, found.map((b) => h('li', {}, h('label', { class: 'check' },
+    shown.map(({ id, found, chosen }) => [ids.length > 1 && h('h3', { dir: 'auto' }, nameOf(id)), h('ul', { class: 'cleanup' }, found.map((b) => h('li', {}, h('label', { class: 'check' },
       h('input', { type: 'checkbox', disabled: !b.mergedInto && !b.copiedInto, onchange: (e) => (e.target.checked ? chosen.add(b.name) : chosen.delete(b.name)) }),
-      h('span', { class: 'grow' }, h('span', { dir: 'auto' }, b.name), h('small', {}, `${why(b)}. Last commit ${ago(b.date)}.`))))))],
-  submit: () => { if (!chosen.size) throw new Error('Tick at least one branch.'); return act(id, 'Deleting', 'deleteBranches', { branches: [...chosen] }); } });
+      h('span', { class: 'grow' }, h('span', { dir: 'auto' }, b.name), h('small', {}, `${why(b)}. Last commit ${ago(b.date)}.`))))))])],
+  submit: () => { const wanted = shown.filter((s) => s.chosen.size); if (!wanted.length) throw new Error('Tick at least one branch.'); return Promise.all(wanted.map(async (s) => ({ id: s.id, ...await act(s.id, 'Deleting', 'deleteBranches', { branches: [...s.chosen] }) }))); } });
   if (!done) return;
-  if (done.deleted.length) toast(`Deleted ${done.deleted.join(', ')}. Undo brings ${done.deleted.length > 1 ? 'them' : 'it'} back.`);
-  for (const k of done.kept) toast(k.message, 'error');
+  const deleted = done.flatMap((d) => d.deleted.map((b) => (ids.length > 1 ? `${b} in ${nameOf(d.id)}` : b)));
+  if (deleted.length) toast(`Deleted ${deleted.join(', ')}. Undo brings ${deleted.length > 1 ? 'them' : 'it'} back.`);
+  for (const k of done.flatMap((d) => d.kept)) toast(k.message, 'error');
 };
 
+/** Whether a pull request page would miss commits. Judged by the copy with the same name, because that is what the page will use. */
+export const needsPush = (id: string, state: RepoView, name: string) => {
+  const branch = state.branches.find((b) => b.name === name);
+  const copy = state.remoteBranches.find((b) => b.remote === store.config.repos[id].remote && b.short === name);
+  return !copy || copy.oid !== branch?.oid && !(branch?.upstreamRef === copy.ref && !branch.ahead);
+};
 /** Pushes the branch if needed, then opens the git host's page with both branches filled in. */
 export const createPullRequest = async (id: string, name: string) => {
   const state = stateOf(id);
@@ -103,9 +113,7 @@ export const createPullRequest = async (id: string, name: string) => {
   if (!targets.length) { toast('There is no other branch on the remote to merge into.', 'error'); return; }
   const main = mainBranch(id, state);
   const into = h('select', { value: main && targets.includes(main) ? main : targets[0] }, targets.map((t) => h('option', { value: t }, t)));
-  // Judged by the copy with the same name, because that is what the page will use.
-  const copy = state.remoteBranches.find((b) => b.remote === remote && b.short === name);
-  const push = !copy || copy.oid !== branch.oid && !(branch.upstreamRef === copy.ref && !branch.ahead);
+  const push = needsPush(id, state, name);
   const ok = await openDialog({ title: `Pull request for ${name}`, action: push ? 'Push and open page' : 'Open page', body: [h('label', { class: 'field' }, 'Merge into', into),
     h('p', { class: 'soft' }, `${push ? `${name} has commits that are not on the remote, so it is pushed first. ` : ''}The page opens in your browser. Nothing is created until you confirm it there.`)] });
   if (!ok) return;

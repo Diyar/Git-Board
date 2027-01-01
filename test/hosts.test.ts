@@ -64,3 +64,20 @@ test('off until turned on, uses the sign-in git has, and only opens pages the ho
   assert.equal(await refused('openCommit', { repoId, oid: sh(repo, 'rev-parse', 'HEAD') }), 'NOT_PUSHED');
   sh(repo, 'config', 'credential.helper', ''); assert.equal(await loginFor(repo, 'https://github.com/o/r.git'), null); assert.equal((await ok('pullRequests', { repoId })).status, 'problem');
 });
+test('pull requests the user was asked to review are shown too, also from forks', async () => {
+  const gh = (number: number, login: string, x = {}) => ({ number, title: 'T', url: 'https://github.com/o/r/pull/1', headRefName: 'a', baseRefName: 'main', isCrossRepository: false, reviewRequests: { nodes: [{ requestedReviewer: { login } }, { requestedReviewer: {} }] }, ...x });
+  const github = fake({ 'https://api.github.com/graphql': { data: { viewer: { login: 'me' }, repository: { pullRequests: { nodes: [gh(1, 'me', { headRefName: 'theirs' }), gh(2, 'me', { isCrossRepository: true }), gh(3, 'you', { headRefName: 'theirs' }), gh(4, 'you')] } } } } });
+  assert.deepEqual((await pullRequests({ address: 'https://github.com/o/r', login, branches: ['a'], ...github })).map((p) => [p.number, p.branch, !!p.forMe]), [[1, 'theirs', true], [2, 'fork:a', true], [4, 'a', false]]);
+  const gl = (iid: string, by: string[]) => ({ iid, webUrl: 'https://gitlab.com/x', sourceBranch: 'b', sourceProjectId: 1, targetProjectId: 1, reviewers: { nodes: [{ username: 'me' }] }, approvedBy: { nodes: by.map((username) => ({ username })) } });
+  const gitlab = fake({ 'https://gitlab.com/api/graphql': { data: { currentUser: { username: 'me' }, project: { mergeRequests: { nodes: [gl('1', []), gl('2', ['me'])] } } } } });
+  assert.deepEqual((await pullRequests({ address: 'https://gitlab.com/g/r', login, branches: [], ...gitlab })).map((p) => p.number), [1]);
+  const az = (pullRequestId: number, vote: number) => ({ pullRequestId, sourceRefName: 'refs/heads/b', targetRefName: 'refs/heads/main', reviewers: [{ id: 'me', vote }] });
+  const azure = fake({ 'https://dev.azure.com/o/_apis/connectionData': { authenticatedUser: { id: 'me' } }, 'https://dev.azure.com/o/p/_apis/git': { value: [az(1, 0), az(2, 10)] } });
+  assert.deepEqual((await pullRequests({ address: 'https://dev.azure.com/o/p/_git/r', login, branches: [], ...azure })).map((p) => [p.number, p.forMe]), [[1, true]]);
+});
+test('Bitbucket: builds, reviews and either kind of sign-in', async () => {
+  const pr = (id: number, name: string, people: [string, string | null][], from = 'o/r') => ({ id, title: 'T', links: { html: { href: `https://bitbucket.org/o/r/pull-requests/${id}` } }, source: { branch: { name }, repository: { full_name: from } }, destination: { branch: { name: 'main' }, repository: { full_name: 'o/r' } }, participants: people.map(([uuid, state]) => ({ role: 'REVIEWER', state, user: { uuid } })) });
+  const base = 'https://api.bitbucket.org/2.0'; const { seen, request } = fake({ [`${base}/repositories/o/r/pullrequests/1/`]: { values: [{ state: 'SUCCESSFUL' }, { state: 'FAILED' }] }, [`${base}/repositories/o/r/pullrequests/2/`]: 403, [`${base}/repositories/o/r/pullrequests?`]: { values: [pr(1, 'a', [['x', 'approved']]), pr(2, 'b', [['me', null]]), pr(3, 'a', [], 'fork/r'), pr(4, 'c', [])] }, [`${base}/user`]: { uuid: 'me' } });
+  const list = await pullRequests({ address: 'git@bitbucket.org:o/r.git', login, branches: ['a'], request }); assert.deepEqual(short(list), [[1, 'failing', 'approved'], [2, 'none', 'waiting']]); assert.deepEqual(list.map((p) => !!p.forMe), [false, true]);
+  assert.equal(seen[0].auth, `Basic ${Buffer.from('me:token-1').toString('base64')}`); await pullRequests({ address: 'https://bitbucket.org/o/r', login: { username: 'x-token-auth', password: 't' }, branches: [], request }); assert.equal(seen.at(-1)!.auth, 'Bearer t');
+});

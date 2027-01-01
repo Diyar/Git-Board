@@ -1,13 +1,16 @@
 import { h, button, os, asError, openDialog, toast, type Child } from './ui.js';
 import { store, api, report, loadConfig, refreshAll } from './store.js';
 import { aiPage } from './ai.js';
+import { diffLook } from './diff.js';
 import { shortcutList } from './shortcuts.js';
 import { updateText, watchUpdate } from './update.js';
 import type { ApiArgs, ApiName, ApiValue, Prefs, UpdateState } from '../shared/types.js';
 
 /** Puts the saved look on the page. Light and dark come from the main process, which also recolours the window frame. */
 export const applyPrefs = () => {
-  const { accent, darkAccent, dark, density, text } = store.config.prefs;
+  const { accent, darkAccent, dark, density, text, sideBySide } = store.config.prefs;
+  diffLook.sideBySide = sideBySide;
+  diffLook.save = (on) => { store.config.prefs.sideBySide = on; return report(api('setPrefs', { prefs: { sideBySide: on } })); };
   Object.assign(document.documentElement.dataset, { accent, darkAccent, dark, density, text });
 };
 const save = async (prefs: Partial<Prefs>) => { await report(api('setPrefs', { prefs })); await loadConfig(); applyPrefs(); };
@@ -43,12 +46,18 @@ const pages: Record<PageName, (parts: { page: HTMLElement; close: () => void }) 
       h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Fetch automatically'), h('small', {}, 'Checks the remotes of the open workspace for new commits. Your branches and files are not changed.')),
         h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs.autoFetch, onchange: (e) => { often.disabled = !e.target.checked; save({ autoFetch: e.target.checked }); } })),
       often,
-      h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Notify me'), h('small', {}, 'A notification when automatic fetching finds new commits for one of your branches, or when a merge sequence is newly expected to conflict. Only while Git Board is running and another window is in front.')),
+      h('label', { class: 'switch' }, h('span', {}, h('b', {}, 'Notify me'), h('small', {}, 'A notification when automatic fetching finds new commits for one of your branches, when a merge sequence is newly expected to conflict, and when pull requests are shown below, when one fails its checks, gets a review or waits for yours. Only while Git Board is running and another window is in front.')),
         h('input', { type: 'checkbox', role: 'switch', checked: store.config.prefs.notify, onchange: (e) => save({ notify: e.target.checked }) })),
-      toggle('pullRequests', 'Show pull requests', 'Shows the open pull requests of your branches, with their checks and reviews, beside each branch and under Today. For this, Git Board asks GitHub, GitLab or Azure DevOps with the sign-in git already uses for that repo. It only reads, and sends that sign-in nowhere else.'),
+      toggle('pullRequests', 'Show pull requests', 'Shows the open pull requests of your branches, with their checks and reviews, beside each branch and under Today, and those that wait for your review. For this, Git Board asks GitHub, GitLab, Azure DevOps or Bitbucket with the sign-in git already uses for that repo. It only reads, and sends that sign-in nowhere else.'),
     ];
   },
-  Editor: () => [choice('Open files and repos in', 'editor', [['vscode', 'VS Code'], ['cursor', 'Grok Build']], { hint: 'Grok Build is the new name of Cursor. Used by Open beside a changed file, and by the ⋯ menu of a repo.' })],
+  Editor: ({ page }) => {
+    const { editorProgram } = store.config.prefs;
+    const own = editorProgram.split(/[\\/]/).at(-1)!.replace(/\.(exe|app)$/i, '');
+    return [choice('Open files and repos in', 'editor', [['vscode', 'VS Code'], ['cursor', 'Grok Build'], ...(own ? [['custom', own] as [Prefs['editor'], string]] : [])], { hint: 'Grok Build is the new name of Cursor. Used by Open beside a changed file, and by the ⋯ menu of a repo.' }),
+      h('div', { class: 'setting' }, h('b', {}, 'Another program'), h('small', { dir: 'auto' }, editorProgram || 'Any editor that can open a file or folder you drop on it.'),
+        h('div', {}, button('Choose program', async () => { if (await report(api('pickEditor'))) { await loadConfig(); page.replaceChildren(...h('div', {}, pages.Editor({ page, close: () => undefined })).childNodes); } })))];
+  },
   Shortcuts: () => [h('dl', { class: 'shortcuts' }, shortcutList(os === 'mac').flatMap(([keys, what]) => [h('dt', {}, keys), h('dd', {}, what)]))],
   AI: ({ page }) => aiPage(page),
   Backup: ({ close }) => [

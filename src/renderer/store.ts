@@ -87,7 +87,17 @@ export const redrawAll = () => hooks.all();
 export const uiOf = (id: string): RepoUi => (store.ui[id] ??= { tab: 'changes', scope: 'local', search: '', message: '', skip: new Set(), left: new Map(), open: null, history: null, stash: null });
 /** Empties the commit form of a repo after its commit was made. */
 export const clearCommit = (id: string) => Object.assign(uiOf(id), { message: '', skip: new Set(), left: new Map(), open: null, history: null, fixing: null });
-export const editorName = () => (store.config.prefs.editor === 'cursor' ? 'Grok Build' : 'VS Code');
+export const editorName = () => {
+  const { editor, editorProgram } = store.config.prefs;
+  return editor === 'cursor' ? 'Grok Build' : editor === 'vscode' ? 'VS Code' : editorProgram.split(/[\\/]/).at(-1)!.replace(/\.(exe|app)$/i, '');
+};
+/** Opens History at one commit, whichever branch it is in. */
+export const showInHistory = (id: string, oid: string) => {
+  store.collapsed.delete(id);
+  Object.assign(uiOf(id), { tab: 'history', historyRef: 'all', historySide: undefined, historySearch: oid, historyTyped: oid.slice(0, 10), filter: null, filterTyped: {}, incoming: null, commit: null });
+  redraw(id);
+  document.querySelector(`[data-repo="${CSS.escape(id)}"]`)?.scrollIntoView({ inline: 'nearest' });
+};
 export const workspace = () => store.config.workspaces.find((w) => w.id === store.config.activeWorkspace) ?? null;
 export const repoIds = () => workspace()?.repoIds ?? [];
 /** The repos on screen: every repo in the Today view, otherwise those of the open workspace. */

@@ -1,6 +1,7 @@
 import { git, fail } from './run';
 import { asDiff, listCommits, parseNames, readRefs } from './read';
 import { withScratch } from './forecast';
+import { imagesOf } from './images';
 import type { Comparison, Diff } from '../../shared/types';
 
 const quiet = { quiet: true };
@@ -35,8 +36,10 @@ export const compare = async (repo: string, from: string, into: string): Promise
 };
 export const compareDiff = async (repo: string, from: string, into: string, file: string, was?: string): Promise<Diff> => {
   const [a, b] = await tips(repo, from, into);
+  const images = await imagesOf(repo, file, { before: b, after: a, from: was });
   return withScratch(repo, async (env) => {
     const { tree } = await mergedTree(repo, a, b, env);
-    return asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '-M', b, tree, '--', ...[file, was].filter((p) => p !== undefined)], { ...quiet, env })).stdout);
+    const diff = asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '-M', b, tree, '--', ...[file, was].filter((p) => p !== undefined)], { ...quiet, env })).stdout);
+    return { ...diff, ...(images && { images }) };
   });
 };

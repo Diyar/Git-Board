@@ -6,6 +6,8 @@ import { cleanUp, compareBranches, createPullRequest } from './branch-tools.js';
 import { pushBranch } from './push.js';
 import { pickFile } from './file-history.js';
 import { dragHandle } from './drag.js';
+import { repoSettings } from './repo-settings.js';
+import { showSubmodules, showWorktrees } from './places.js';
 import { newTag, tagRows } from './tags.js';
 import { readPullRequests, requestLinks, requestProblem } from './pull-requests.js';
 import type { ApiArgs, Branch, RemoteBranch, RepoView } from '../shared/types.js';
@@ -36,22 +38,6 @@ const mergeInto = async (id: string, branch: Branch) => {
     await merge(id, [{ from: branch.ref, into: into.value }]);
 };
 
-const repoSettings = async (id: string) => {
-  const repo = store.config.repos[id];
-  const state = store.repos[id];
-  const name = h('input', { type: 'text', value: repo.name });
-  const remote = h('select', { value: repo.remote ?? '' }, h('option', { value: '' }, 'None'), (state?.remotes ?? []).map((r) => h('option', { value: r }, r)));
-  const chosen = new Set(repo.protected);
-  const names = [...new Set([...repo.protected, ...(state?.branches ?? []).map((b) => b.name)])];
-  const ok = await openDialog({ title: `Settings for ${repo.name}`, action: 'Save settings', body: [
-    h('p', { class: 'soft' }, repo.path),
-    h('label', { class: 'field' }, 'Name on the board', name), h('label', { class: 'field' }, 'Remote', remote),
-    h('fieldset', {}, h('legend', {}, 'Protected branches'), h('small', {}, 'Merging into or pushing these always asks first.'),
-      h('div', { class: 'scroll' }, names.map((n) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: chosen.has(n), onchange: (e) => (e.target.checked ? chosen.add(n) : chosen.delete(n)) }), n)))),
-  ], submit: async () => { await api('updateRepo', { repoId: id, name: name.value.trim() || repo.name, remote: remote.value || null, protected: [...chosen] }); return true; } });
-  if (ok) { await loadConfig(); redrawAll(); }
-};
-
 const removeRepo = async (args: ApiArgs<'removeRepo'>) => { await report(api('removeRepo', args)); await loadConfig(); redrawAll(); };
 /** Moves a repo's column. The board changes at once; a failed save puts it back. */
 const moveColumn = (from: number, to: number) => {
@@ -67,12 +53,16 @@ type OnMenu = MouseEvent & { currentTarget: HTMLElement };
 const repoMenu = (id: string) => (e: OnMenu) => {
   const ws = workspace();
   if (!ws) return;
-  const usable = store.repos[id]?.state === 'ok';
+  const state = store.repos[id];
+  const usable = state?.state === 'ok';
   openMenu(e.currentTarget, [
     { label: 'Open folder', run: () => report(api('openFolder', { repoId: id })) },
     { label: `Open in ${editorName()}`, disabled: !usable, run: () => report(api('openEditor', { repoId: id })) },
     { label: 'File history', disabled: !usable, run: () => pickFile(id) },
+    { label: 'Who changed each line', disabled: !usable, run: () => pickFile(id, 'lines') },
     { label: 'Open terminal', disabled: !usable, run: () => report(api('openTerminal', { repoId: id })) },
+    { label: 'Worktrees', disabled: !usable, run: () => showWorktrees(id) },
+    usable && state.hasSubmodules && { label: 'Submodules', run: () => showSubmodules(id) },
     { label: 'Repo settings', disabled: !usable, run: () => repoSettings(id) },
     { label: 'Remove from workspace', danger: true, run: async () => {
       if (await ask({ title: `Remove ${store.config.repos[id].name}?`, danger: true, action: 'Remove from workspace', message: 'The repo on disk is not touched. If no other workspace uses it, its saved sequences are deleted.' }))
@@ -92,6 +82,7 @@ const localMenu = (id: string, state: RepoView, b: Branch) => (e: OnMenu) => {
     { label: 'Create pull request', disabled: !remote, run: () => createPullRequest(id, b.name) },
     { label: 'New branch from here', run: () => newBranch(id, b.ref) },
     { label: 'Tag its latest commit', run: () => newTag(id, b.ref, b.name) },
+    { label: 'Copy name', run: async () => { await report(api('copyText', { text: b.name })); toast(`Copied ${b.name}.`); } },
     { label: 'Rename branch', run: () => renameBranch(id, b.name) },
     { label: 'Delete branch', danger: true, disabled: b.current, run: () => run(id, 'Deleting', 'deleteBranch', { branch: b.name }, `Deleted ${b.name}.`) },
   ]);
@@ -140,6 +131,8 @@ const branchPanel = (id: string, state: RepoView) => {
     local && requestProblem(id), list);
 };
 
+/** Actions that mostly wait for a remote, by what the column says meanwhile. */
+const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Updating submodules']);
 export const column = (id: string) => {
   const repo = store.config.repos[id];
   const state = store.repos[id];
@@ -153,6 +146,7 @@ export const column = (id: string) => {
     h('input', { type: 'checkbox', checked: !store.unselected.has(id), onchange: toggle(store.unselected), 'aria-label': `Include ${repo.name} in actions on selected repos`, 'data-key': 'select' }),
     h('h2', { dir: 'auto', title: repo.path }, repo.name), h('span', { class: 'grow' }),
     busy && h('span', { class: 'busy' }, busy),
+    busy && CAN_STOP.has(busy) && button('Stop', () => report(api('stopAction', { repoId: id })), { class: 'quiet', 'aria-label': `Stop ${busy.toLowerCase()} in ${repo.name}`, 'data-key': 'stop' }),
     button(collapsed ? 'Expand' : 'Collapse', toggle(store.collapsed), { class: 'quiet', 'data-key': 'collapse' }),
     button('⋯', repoMenu(id), { class: 'quiet more', 'aria-label': `Actions for ${repo.name}`, 'data-key': 'repo-menu' }));
   const status = state?.state === 'ok' && h('div', { class: 'where' }, h('b', { dir: 'auto' }, here),
@@ -175,6 +169,6 @@ export const column = (id: string) => {
       button('Pull all branches', () => pullAll(id), { disabled: off || !state.branches.some((x) => x.upstreamRef?.startsWith('refs/remotes/') && !x.gone), title: 'Update every branch that is only behind its remote copy', 'data-key': 'pull-all', class: 'i-pull' }),
       button('Push', () => b && pushBranch(id, b), { disabled: off || !current || !repo.remote, 'data-key': 'push', class: 'i-push' }),
       button('New branch', () => newBranch(id), { disabled: off || !state.branches.length, 'data-key': 'new', class: 'i-branch' }))),
-    strange && h('div', { class: 'notice stuck' }, h('p', {}, `A ${state.operation} is in progress in this repo. Finish it in your editor or terminal.`)),
+    strange && h('div', { class: 'notice stuck' }, h('p', {}, `A ${state.operation} is in progress in this repo. Resolve what is left under Changes, then continue or stop it there.`)),
     ...tabs(id, state, branchPanel)];
 };

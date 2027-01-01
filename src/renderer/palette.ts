@@ -3,6 +3,7 @@ import { store, uiOf, repoIds, redraw, report, switchBranch, pull, pullAll, type
 import { findItems, type Findable } from './search.js';
 import { compareBranches } from './branch-tools.js';
 import { pickFile } from './file-history.js';
+import { showWorktrees } from './places.js';
 
 export interface Command extends Findable { run: () => unknown }
 const TABS: [TabName, string][] = [['changes', 'Changes'], ['branches', 'Branches'], ['merge', 'Merge'], ['history', 'History'], ['stashes', 'Stashes']];
@@ -22,6 +23,8 @@ const commands = (): Command[] => repoIds().flatMap((id) => {
     { label: `Pull all branches of ${name}`, run: () => pullAll(id) },
     { label: `Compare branches of ${name}`, run: () => compareBranches(id) },
     { label: `File history in ${name}`, run: () => pickFile(id) },
+    { label: `Who changed each line in ${name}`, run: () => pickFile(id, 'lines') },
+    { label: `Worktrees of ${name}`, run: () => showWorktrees(id) },
     ...state.branches.flatMap((b) => [
       { label: b.name, hint: `Branch in ${name}`, run: () => goTo(id, 'branches', { scope: 'local', search: b.name }) },
       !b.current && { label: `Switch to ${b.name}`, hint: name, run: () => report(switchBranch(id, b.name), `Switched to ${b.name}.`) },

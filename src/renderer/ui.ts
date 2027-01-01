@@ -91,6 +91,8 @@ export const openDialog = <T = boolean>({ title, body, action, danger = false, s
   dialog.showModal();
   (dialog.querySelector<HTMLElement>('input[type=radio]:checked') ?? dialog.querySelector<HTMLElement>('input:not([type=checkbox]), select, .primary'))?.focus();
 });
+/** Closes the dialog that holds this element, as its Cancel button would. */
+export const closeDialog = (inside: HTMLElement) => inside.closest('dialog')?.dispatchEvent(new Event('cancel', { cancelable: true }));
 export const ask = ({ title, message, action, danger = false }: { title: string; message: string; action: string; danger?: boolean }) => openDialog({ title, body: h('p', {}, message), action, danger });
 export const askText = ({ title, label, value = '', action, hint, required = true }: { title: string; label: string; value?: string; action: string; hint?: string; required?: boolean }) => {
   const input = h('input', { type: 'text', value, spellcheck: 'false' });
@@ -99,42 +101,22 @@ export const askText = ({ title, label, value = '', action, hint, required = tru
 };
 
 export interface MenuItem { label: string; run: () => unknown; disabled?: boolean; danger?: boolean }
-export const openMenu = (anchor: HTMLElement, items: (MenuItem | null | undefined | false)[]) => {
+/** From inside a dialog the menu has to go in there too, because everything outside an open dialog can't be used. */
+export const openMenu = (anchor: HTMLElement, items: (MenuItem | null | undefined | false)[], within: HTMLElement | null = null) => {
   document.querySelector('.menu')?.remove();
   const close = () => { menu.remove(); removeEventListener('pointerdown', outside, true); removeEventListener('blur', close); };
   const outside = (e: PointerEvent) => { if (!menu.contains(e.target as Node)) close(); };
   const menu: HTMLDivElement = h('div', { class: 'menu', role: 'menu', onkeydown: (e) => {
     const all = [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
     const at = all.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === 'Escape') { close(); anchor.focus(); }
+    if (e.key === 'Escape') { e.preventDefault(); close(); anchor.focus(); }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all.at((at + (e.key === 'ArrowDown' ? 1 : -1)) % all.length)?.focus(); }
   } }, items.filter((i) => !!i).map((i) => button(i.label, () => { close(); i.run(); }, { role: 'menuitem', class: i.danger ? 'danger-text' : '', disabled: !!i.disabled })));
-  document.body.append(menu);
+  (within ?? document.body).append(menu);
   const a = anchor.getBoundingClientRect();
   menu.style.left = `${Math.max(8, Math.min(a.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${a.bottom + menu.offsetHeight + 8 > innerHeight ? Math.max(8, a.top - menu.offsetHeight - 4) : a.bottom + 4}px`;
   menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
   addEventListener('pointerdown', outside, true);
   addEventListener('blur', close);
-};
-
-/** Lets the user choose blocks of a diff. Both take a block's id. */
-export interface BlockPicker { isOn: (id: string) => boolean; toggle: (id: string) => void }
-export const diffView = (diff: Diff | null, picker?: BlockPicker) => {
-  if (!diff) return h('p', { class: 'empty' }, 'Loading');
-  if (!diff.text.trim()) return h('p', { class: 'empty' }, 'No text changes to show.');
-  const lines = diff.text.split('\n');
-  const start = lines.findIndex((l) => l.startsWith('@@') || l.startsWith('Binary'));
-  const kind = (l: string) => (l.startsWith('@@') || l.startsWith('diff --git') ? 'hunk' : l[0] === '+' ? 'add' : l[0] === '-' ? 'del' : '');
-  // Only when every block is on screen, so none is committed unseen.
-  const blocks = picker && lines.length <= 4000 ? diff.blocks : undefined;
-  let block = 0;
-  const line = (l: string) => {
-    const id = l.startsWith('@@ ') ? blocks?.[block++] : undefined;
-    if (!id || !picker) return h('div', { class: kind(l), dir: 'auto' }, l || ' ');
-    return h('label', { class: 'hunk pick' }, h('input', { type: 'checkbox', checked: picker.isOn(id), 'data-key': `block-${id}`, onchange: () => picker.toggle(id) }), h('span', { dir: 'auto' }, l));
-  };
-  return h('div', { class: 'diff', 'data-scroll': 'diff', tabindex: '0' },
-    lines.slice(Math.max(start, 0), 4000).map(line),
-    (diff.truncated || lines.length > 4000) && h('p', { class: 'empty' }, 'This diff is very long. Only the first part is shown.'));
 };

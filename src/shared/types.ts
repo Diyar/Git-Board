@@ -30,7 +30,11 @@ export interface Prefs {
   /** Ask the git host about open pull requests, with the sign-in git uses. */
   pullRequests: boolean;
   /** 'cursor' is Grok Build, under the name it had before. Saved settings use it. */
-  editor: 'vscode' | 'cursor';
+  editor: 'vscode' | 'cursor' | 'custom';
+  /** The program for 'custom'. Only chosen in a file dialog, and never imported. */
+  editorProgram: string;
+  /** Show diffs in two columns. */
+  sideBySide: boolean;
 }
 export type ProviderId = 'claude' | 'openai' | 'google' | 'compatible';
 export interface AiConfig { provider: ProviderId | 'none'; models: Record<ProviderId, string>; baseURL: string }
@@ -64,7 +68,7 @@ export interface RepoRead {
   state: 'ok'; message?: undefined; head: Head; changes: Change[]; branches: Branch[]; remoteBranches: RemoteBranch[]; remotes: string[];
   /** The default branch of each remote, by remote name. */
   defaultBranches: Record<string, string>;
-  stashes: Stash[]; operation: Operation | null;
+  stashes: Stash[]; operation: Operation | null; hasSubmodules: boolean;
 }
 /** A folder that can't be shown. The empty fields let callers write `state.branches ?? []`. */
 export interface RepoUnusable {
@@ -79,15 +83,29 @@ export type RepoState = RepoView | RepoUnusable;
 /** Files expected to conflict in a step, or null when that can't be known. */
 export type StepForecast = { files: string[] } | null;
 
-/** `blocks` names each changed part, in order, when they can be committed separately. */
-export interface Diff { text: string; truncated?: boolean; blocks?: string[] }
+/** A picture before and after a change, as addresses that hold the picture itself. */
+export interface Images { before?: string; after?: string }
+/** `blocks` names each changed part, in order, when parts of the file can be committed separately. */
+export interface Diff { text: string; truncated?: boolean; blocks?: string[]; images?: Images }
 export interface Commit { oid: string; parents: string[]; author: string; date: string; subject: string }
 export type Side = 'remote' | 'local';
 /** The commit is only on this side of the branch. No branch: a remote commit that none of the local branches has. */
 export interface CommitMark { side: Side; branch?: string }
 export interface MarkedCommit extends Commit { marks: CommitMark[]; tags?: string[] }
-/** Narrows down history. Days are written as 2026-12-31 and count whole; `path` is any part of a file name. */
-export interface HistoryFilter { author?: string; since?: string; until?: string; path?: string }
+/** Narrows down history. Days are written as 2026-12-31 and count whole; `path` is any part of a file name, `code` is text a commit added or removed. */
+export interface HistoryFilter { author?: string; since?: string; until?: string; path?: string; code?: string }
+export type FindWhere = 'message' | 'code' | 'author';
+export interface BlameCommit { author: string; date: string; subject: string }
+/** Every line of a file with the commit that last changed it, or null when it isn't committed. `more` lines are left out. */
+export interface Blame { lines: { oid: string | null; text: string }[]; commits: Record<string, BlameCommit>; more: number }
+/** `main` is the repo's first folder, `here` the one on the board. */
+export interface Worktree { path: string; branch: string | null; main: boolean; here: boolean; locked: boolean; missing: boolean }
+/** `moved`: at another commit than this repo asks for. */
+export interface Submodule { path: string; oid: string; state: 'ok' | 'missing' | 'moved' | 'conflict' }
+/** Who commits are made as. `own` holds what the repo sets itself, empty where it uses the computer's setting. */
+export interface RepoSetup { name: string; email: string; own: { name: string; email: string }; remotes: { name: string; address: string }[] }
+/** `paused`: git stopped where the user asked it to, without a conflict. */
+export interface OperationResult { status: 'finished' | 'conflict' | 'paused'; files: string[] }
 /** `oid` is the tagged commit. */
 export interface Tag { name: string; oid: string; date: string; subject: string; hasMessage: boolean }
 export type IgnoreWhat = 'file' | 'folder' | 'ending';
@@ -117,6 +135,8 @@ export interface PullRequest {
   number: number; title: string; url: string; draft: boolean; branch: string; into: string;
   checks: 'passing' | 'failing' | 'running' | 'none';
   review: 'approved' | 'changes' | 'waiting' | 'none';
+  /** Someone asked the user to review it. Then `branch` may be one they don't have. */
+  forMe?: true;
 }
 /** `off`: not turned on, or a remote Git Board can't ask. `problem`: it could not be read now, and why. */
 export type PullRequests = { status: 'ok'; list: PullRequest[] } | { status: 'off' } | { status: 'problem'; message: string };
@@ -186,7 +206,13 @@ export interface Api {
   openReleases: Action<{}, unknown>;
   pickFolder: Action<{ title: string }, string | null>;
   /** Clones a repo into a new folder inside `folder` and puts it on the board. */
-  cloneRepo: Action<{ workspaceId: string; address: string; folder: string }, { name: string }>;
+  cloneRepo: Action<{ workspaceId: string; address: string; folder: string }, { name: string; problem: string | null }>;
+  /** Ends a clone that is still going. */
+  stopClone: Action<{ address: string; folder: string }, boolean>;
+  /** Makes a new repo and puts it on the board. Without `name`, the folder itself becomes one. */
+  initRepo: Action<{ workspaceId: string; folder: string; name?: string }, { name: string }>;
+  /** Lets the user choose the program for the 'custom' editor. */
+  pickEditor: Action<{}, string | null>;
   /** Where the repos of a workspace can be cloned from, without sign-in details. Repos without a remote are named. */
   workspaceAddresses: Action<{ workspaceId: string }, { addresses: string[]; without: string[] }>;
   pickAndDiscover: Action<{}, { folder: string; found: string[] } | null>;
@@ -199,7 +225,7 @@ export interface Api {
   openEditor: Action<Repo & { path?: string }, void>;
   openTerminal: Action<Repo, void>;
   /** Opens the git host's page for a new pull request. Both are branch names on the repo's remote. */
-  openPullRequest: Action<Repo & { from: string; into: string }, void>;
+  openPullRequest: Action<Repo & { from: string; into: string; title?: string }, void>;
   /** Open pull requests of the local branches, with their builds and reviews. */
   pullRequests: Action<Repo, PullRequests>;
   /** Opens the page of a pull request that `pullRequests` listed. */
@@ -226,6 +252,12 @@ export interface Api {
   forecast: Action<Repo, StepForecast[][]>;
   compare: Action<Repo & { from: string; into: string }, Comparison>;
   compareDiff: Action<Repo & { from: string; into: string; path: string; was?: string }, Diff>;
+  /** Commits in any branch, by words, author or changed text. */
+  findCommits: Action<Repo & { text: string; where: FindWhere }, Commit[]>;
+  blame: Action<Repo & { path: string }, Blame>;
+  worktrees: Action<Repo, Worktree[]>;
+  submodules: Action<Repo, Submodule[]>;
+  repoSetup: Action<Repo, RepoSetup>;
   lastCommit: Action<Repo, LastCommit>;
   pushPreview: Action<OnBranch, PushPreview>;
   fileHistory: Action<Repo & { path: string; skip?: number }, FileCommit[]>;
@@ -238,6 +270,17 @@ export interface Api {
   commitDiff: Action<Repo & { oid: string; path: string; from?: string }, Diff>;
   stashDiff: Action<OnStash, Diff>;
 
+  /** Ends what is waiting for a remote in this repo. False when nothing was. */
+  stopAction: Action<Repo, boolean>;
+  setIdentity: Action<Repo & { name: string; email: string }, void>;
+  setRemote: Action<Repo & { name: string; address: string }, { status: 'added' | 'changed'; name: string }>;
+  updateSubmodules: Action<Repo, Status<'updated'>>;
+  addWorktree: Action<Repo & { branch: string; parent: string; name: string }, { path: string }>;
+  removeWorktree: Asking<Repo & { path: string }, Status<'removed'>>;
+  openWorktree: Action<Repo & { path: string; with: 'folder' | 'editor' | 'terminal' }, void>;
+  /** A rebase, cherry-pick or revert that was started outside Git Board. */
+  continueOperation: Action<Repo, OperationResult>;
+  abortOperation: Asking<Repo, Status<'aborted'>>;
   fetch: Action<Repo, Status<'fetched'>>;
   pull: Action<OnBranch, PullResult>;
   pullAll: Action<Repo, PullAllResult>;
@@ -305,7 +348,7 @@ export interface ApiProblem { code: string; message: string }
 export type Answer<T = unknown> = { ok: true; value: T } | { ok: false; error: ApiProblem };
 
 /** Events the main process sends to the window. */
-export interface Events { progress: { repoId: string; run: Run }; activity: ActivityEntry; update: UpdateState }
+export interface Events { progress: { repoId: string; run: Run }; activity: ActivityEntry; update: UpdateState; cloning: { address: string; text: string } }
 export type Emit = <E extends keyof Events>(name: E, data: Events[E]) => void;
 /** What the preload script puts on `window.board`. */
 export interface Board {

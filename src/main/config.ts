@@ -13,7 +13,8 @@ const samePath = (a: string, b: string) => {
   return norm(a) === norm(b);
 };
 
-const PREFS: { [K in keyof Prefs]: Prefs[K][] } = {
+type Choices = Omit<Prefs, 'editorProgram'>;
+const PREFS: { [K in keyof Choices]: Choices[K][] } = {
   autoFetch: [true, false],
   fetchMinutes: [5, 15, 30, 60],
   theme: ['system', 'light', 'dark'],
@@ -29,15 +30,19 @@ const PREFS: { [K in keyof Prefs]: Prefs[K][] } = {
   updates: [true, false],
   pushReview: ['always', 'problems'],
   pullRequests: [false, true],
-  editor: ['vscode', 'cursor'],
+  editor: ['vscode', 'cursor', 'custom'],
+  sideBySide: [false, true],
 };
 /** Takes over the values that are allowed. The rest keep what `current` has, or the first choice. */
 const cleanPrefs = (raw: unknown, current: Partial<Prefs> = {}) => {
   const given: Raw = isObject(raw) ? raw : {};
-  return Object.fromEntries((Object.keys(PREFS) as (keyof Prefs)[]).map((key) => {
+  const chosen = Object.fromEntries((Object.keys(PREFS) as (keyof Choices)[]).map((key) => {
     const allowed: unknown[] = PREFS[key];
     return [key, allowed.includes(given[key]) ? given[key] : current[key] ?? allowed[0]];
-  })) as unknown as Prefs;
+  })) as unknown as Choices;
+  const editorProgram = typeof given.editorProgram === 'string' ? given.editorProgram : current.editorProgram ?? '';
+  // Without a program there is nothing to open files in.
+  return { ...chosen, editorProgram, ...(chosen.editor === 'custom' && !editorProgram && { editor: 'vscode' as const }) };
 };
 
 const AI: ProviderId[] = ['claude', 'openai', 'google', 'compatible'];
@@ -145,6 +150,12 @@ class Config {
     this.dropUnused();
     this.save();
   }
+  /** Takes a folder that no longer exists off every workspace. */
+  forgetFolder(place: string) {
+    for (const w of this.data.workspaces) w.repoIds = w.repoIds.filter((id) => !samePath(this.data.repos[id].path, place));
+    this.dropUnused();
+    this.save();
+  }
   moveRepo(workspaceId: string, id: string, by: number) {
     const ids = this.workspace(workspaceId).repoIds;
     const at = ids.indexOf(id);
@@ -177,7 +188,9 @@ class Config {
     let raw: unknown;
     try { raw = JSON.parse(text); } catch { /* reported below */ }
     if (!isObject(raw) || !Array.isArray(raw.workspaces) || !isObject(raw.repos)) throw new Error('This is not a Git Board settings file.');
-    this.data = normalize({ ...raw, runs: {} });
+    // Which program to start is never taken from a file that someone else may have made.
+    const { editorProgram } = this.data.prefs;
+    this.data = normalize({ ...raw, runs: {}, prefs: { ...(isObject(raw.prefs) ? raw.prefs : {}), editorProgram } });
     this.save();
   }
 }

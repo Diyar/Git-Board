@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { git, fail, messageOf, outputOf } from './run';
 import { commitOf, plainDiff, readRefs, readRepo, stashes } from './read';
-import { patchOf, splitBlocks } from './blocks';
+import { chooseParts, patchOf, splitBlocks } from './blocks';
 import type { Change, LastCommit, PullAllResult, PullResult, Ref, Stash } from '../../shared/types';
 
 /** The repo an action works on. */
@@ -142,7 +142,7 @@ const deleteBranch = async (repo: Target, name: string, isCopied: (branch: Ref) 
   return { ...doneOn('deleted', name), oid: branch.oid };
 };
 
-/** A file to commit. With `blocks`, only those parts of its changes. */
+/** A file to commit. With `blocks`, only those parts of its changes: whole blocks, or single lines of them. */
 export type Picked = Change & { blocks?: string[] };
 /** Commits through an index of its own, so the parts that are left out stay as they are in the files. */
 const saveParts = async (repo: Target, changes: Picked[], message: string, amend: boolean) => {
@@ -158,8 +158,7 @@ const saveParts = async (repo: Target, changes: Picked[], message: string, amend
     if (whole.length) await git(repo.path, ['--literal-pathspecs', 'add', '-A', ...byName], { env, input: names(whole) });
     for (const { path: file, blocks: wanted = [] } of changes.filter((c) => c.blocks)) {
       const { header, blocks } = splitBlocks(await plainDiff(repo.path, file));
-      const chosen = blocks.filter((b) => wanted.includes(b.id));
-      if (!chosen.length || chosen.length !== wanted.length) fail('BLOCKS_CHANGED', `“${file}” has changed since you chose parts of it. Look at it again and choose.`);
+      const chosen = chooseParts(blocks, wanted) ?? fail('BLOCKS_CHANGED', `“${file}” has changed since you chose parts of it. Look at it again and choose.`);
       await git(repo.path, ['apply', '--cached', '--whitespace=nowarn', '-'], { env, input: patchOf(header, chosen) });
     }
     await git(repo.path, ['commit', ...(amend ? ['--amend'] : []), '-m', message.trim()], { env });

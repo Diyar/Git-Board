@@ -1,4 +1,6 @@
-import { h, button, ago, openDialog, diffView, asError } from './ui.js';
+import { h, button, ago, openDialog, asError } from './ui.js';
+import { diffView } from './diff.js';
+import { showBlame } from './blame.js';
 import { store, api, report } from './store.js';
 import type { FileCommit } from '../shared/types.js';
 
@@ -13,7 +15,7 @@ export const showFileHistory = async (id: string, path: string) => {
       open.setAttribute('aria-expanded', String(!shown));
       if (shown) { place.replaceChildren(); return; }
       place.replaceChildren(diffView(null));
-      try { place.replaceChildren(diffView(await api('commitDiff', { repoId: id, oid: c.oid, path: c.path, from: c.from }))); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
+      try { place.replaceChildren(diffView(await api('commitDiff', { repoId: id, oid: c.oid, path: c.path, from: c.from }), { path: c.path })); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
     }, { class: 'commit-row', title: c.oid, 'aria-expanded': 'false' });
     return h('li', {}, open, place);
   };
@@ -27,8 +29,8 @@ export const showFileHistory = async (id: string, path: string) => {
   load(0);
   await openDialog({ title: 'File history', cancel: 'Close', wide: true, body: [h('p', { class: 'soft', dir: 'auto' }, `${path}, in ${store.config.repos[id].name}`), list] });
 };
-/** Lets the user find any file of the repo by part of its name. */
-export const pickFile = async (id: string) => {
+/** Lets the user find any file of the repo by part of its name, and shows its history or who changed each line. */
+export const pickFile = async (id: string, what: 'history' | 'lines' = 'history') => {
   const files = await report(api('listFiles', { repoId: id }));
   if (!files) return;
   let chosen = '';
@@ -42,6 +44,6 @@ export const pickFile = async (id: string) => {
   };
   const input = h('input', { type: 'text', placeholder: 'Part of the file name', 'aria-label': 'File', spellcheck: 'false', autocomplete: 'off', oninput: () => draw() });
   draw();
-  const file = await openDialog({ title: `File history in ${store.config.repos[id].name}`, action: 'Show history', wide: 'palette', body: [input, list], submit: () => { if (!chosen) throw new Error('Type part of a file name first.'); return chosen; } });
-  if (file) await showFileHistory(id, file);
+  const file = await openDialog({ title: `${what === 'history' ? 'File history' : 'Who changed each line'} in ${store.config.repos[id].name}`, action: what === 'history' ? 'Show history' : 'Show lines', wide: 'palette', body: [input, list], submit: () => { if (!chosen) throw new Error('Type part of a file name first.'); return chosen; } });
+  if (file) await (what === 'history' ? showFileHistory : showBlame)(id, file);
 };

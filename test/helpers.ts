@@ -93,7 +93,7 @@ const chainRepo = () => {
 };
 
 const cipher: Cipher = { available: async () => true, encrypt: async (t) => Buffer.from([...t].reverse().join('')), decrypt: async (b) => [...b.toString()].reverse().join('') };
-const noDialogs: Dialogs = { pickFolder: async () => null, openFile: async () => null, saveFile: async () => null, openFolder: () => undefined,
+const noDialogs: Dialogs = { pickFolder: async () => null, openFile: async () => null, pickProgram: async () => null, saveFile: async () => null, openFolder: () => undefined,
   openEditor: async () => {}, openTerminal: async () => {}, openLink: () => undefined, copyText: () => {}, notify: () => {} };
 interface TestParts { config?: Config; emit?: Emit; dialogs?: Partial<Dialogs>; onPrefs?: (prefs: Prefs) => void; providers?: Providers; request?: typeof fetch }
 /** The app's action list with stand-ins for Windows. `ok`, `asks` and `refused` say how an action must end. */

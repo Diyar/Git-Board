@@ -1,5 +1,5 @@
 import { h, button, ago, ask, openDialog, openMenu, asError, toast } from './ui.js';
-import { store, uiOf, api, act, run, report, redraw, selectedIds } from './store.js';
+import { store, uiOf, api, act, run, report, redraw, selectedIds, showInHistory } from './store.js';
 import type { RepoView, Tag } from '../shared/types.js';
 
 /** Tags are read when they are shown, not with every look at a repo. */
@@ -68,7 +68,7 @@ export const tagRows = (id: string, state: RepoView, newBranch: (id: string, fro
     h('span', { class: 'branch-name', dir: 'auto', title: t.subject }, t.name), h('span', { class: 'soft tag-subject grow', dir: 'auto' }, t.subject),
     missing(t) && h('span', { class: 'soft' }, 'Not on remote'), h('span', { class: 'soft when' }, ago(t.date)),
     button('⋯', (e) => openMenu(e.currentTarget, [
-      { label: 'Show in History', run: () => { Object.assign(ui, { tab: 'history', historyRef: 'all', historySide: undefined, historySearch: t.oid, historyTyped: t.oid.slice(0, 10), filter: null, filterTyped: {}, incoming: null, commit: null }); redraw(id); } },
+      { label: 'Show in History', run: () => showInHistory(id, t.oid) },
       { label: 'Push tag', disabled: !remote || (!!onRemote && !missing(t)), run: () => pushTag(id, t.name) },
       { label: 'New branch from here', run: () => newBranch(id, t.oid) },
       { label: 'Delete tag', danger: true, run: async () => { if (await run(id, 'Deleting', 'deleteTag', { tag: t.name }, `Deleted the tag ${t.name}.`)) forget(id); } },

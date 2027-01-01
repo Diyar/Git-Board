@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { git, enqueue, fail, GitError, messageOf } from './git/run';
+import { git, stop, enqueue, fail, GitError, messageOf } from './git/run';
 import * as read from './git/read';
 import * as actions from './git/actions';
 import * as sequence from './git/sequence';
@@ -16,8 +16,13 @@ import { finished, deleteBranches } from './git/cleanup';
 import { myWork } from './git/my-work';
 import { createTag, deleteTag, pushTag, readTags, tagsOnRemote } from './git/tags';
 import { revert } from './git/revert';
-import { clone, withoutLogin } from './git/clone';
+import { clone, cloneKey, cloneSubmodules, withoutLogin } from './git/clone';
 import { ignore } from './git/ignore';
+import { continueOperation, abortOperation } from './git/operations';
+import { initRepo, readSetup, setIdentity, setRemote, submodules, updateSubmodules } from './git/setup';
+import { addWorktree, findWorktree, removeWorktree, worktrees } from './git/worktrees';
+import { blame } from './git/blame';
+import { findCommits } from './git/find';
 import { commitUrl, pullRequestUrl } from './pull-request';
 import { isKnownHost, loginFor, pullRequests, type Request } from './hosts';
 import { discover } from './discover';
@@ -35,7 +40,8 @@ export interface Dialogs {
   openFile(): Promise<string | null>;
   saveFile(name: string): Promise<string | null>;
   openFolder(folder: string): unknown;
-  openEditor(editor: Prefs['editor'], folder: string, file?: string): Promise<void>;
+  openEditor(editor: Prefs['editor'], folder: string, file?: string, program?: string): Promise<void>;
+  pickProgram(): Promise<string | null>;
   openTerminal(folder: string): Promise<void>;
   openLink(url: string): unknown;
   copyText(text: string): void;
@@ -150,7 +156,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     renameWorkspace: ({ workspaceId, name }) => config.renameWorkspace(workspaceId, name),
     removeWorkspace: ({ workspaceId }) => config.removeWorkspace(workspaceId),
     selectWorkspace: ({ workspaceId }) => config.selectWorkspace(workspaceId),
-    setPrefs: ({ prefs }) => { config.setPrefs(prefs); onPrefs(config.data.prefs); },
+    setPrefs: ({ prefs: { editorProgram: _chosenElsewhere, ...prefs } }) => { config.setPrefs(prefs); onPrefs(config.data.prefs); },
     getInfo: async () => ({ version, git: (await git('.', ['--version'], { quiet: true })).stdout.replace('git version', '').trim(), settingsFile: config.file }),
     openSettingsFolder: () => dialogs.openFolder(path.dirname(config.file)),
     getUpdate: () => updates.state,
@@ -167,9 +173,23 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     pickFolder: ({ title }) => dialogs.pickFolder(String(title)),
     cloneRepo: async ({ workspaceId, address, folder }) => {
       config.workspace(workspaceId); // before the long wait, not after it
-      const repo = await toEntry(await clone(address, folder));
+      const place = await clone(address, folder, (text) => emit('cloning', { address, text }));
+      const problem = await cloneSubmodules(place);
+      const repo = await toEntry(place);
+      config.addRepo(workspaceId, repo);
+      return { name: repo.name, problem };
+    },
+    stopClone: ({ address, folder }) => stop(cloneKey(address, folder)),
+    initRepo: async ({ workspaceId, folder, name }) => {
+      config.workspace(workspaceId);
+      const repo = await toEntry(await initRepo(folder, name));
       config.addRepo(workspaceId, repo);
       return { name: repo.name };
+    },
+    pickEditor: async () => {
+      const program = await dialogs.pickProgram();
+      if (program) config.setPrefs({ editor: 'custom', editorProgram: program });
+      return program;
     },
     workspaceAddresses: async ({ workspaceId }) => {
       const addresses: string[] = [];
@@ -193,17 +213,17 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     openEditor: async ({ repoId, path: file }) => {
       const repo = config.repo(repoId).path;
       if (file !== undefined && (await findChange(repo, file)).kind === 'deleted') fail('NO_FILE', 'That file was deleted, so there is nothing to open.');
-      await dialogs.openEditor(config.data.prefs.editor, repo, file);
+      await dialogs.openEditor(config.data.prefs.editor, repo, file, config.data.prefs.editorProgram);
     },
     openTerminal: ({ repoId }) => dialogs.openTerminal(config.repo(repoId).path),
-    openPullRequest: async ({ repoId, from, into }) => {
+    openPullRequest: async ({ repoId, from, into, title }) => {
       const { path: repoPath, remote } = config.repo(repoId);
       if (!remote) return fail('NO_REMOTE', 'This repo has no remote.');
       if (from === into) fail('SAME', 'Choose two different branches.');
       const refs = await read.readRefs(repoPath);
       for (const name of [from, into]) if (!refs.some((r) => r.ref === `refs/remotes/${remote}/${name}`)) fail('NO_BRANCH', `“${name}” is not on the remote yet. Push it first.`);
       const address = (await git(repoPath, ['remote', 'get-url', remote], { quiet: true })).stdout.trim();
-      await dialogs.openLink(pullRequestUrl(address, from, into) ?? fail('NO_HOST', 'Git Board knows the pull request pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.'));
+      await dialogs.openLink(pullRequestUrl(address, from, into, title?.trim()) ?? fail('NO_HOST', 'Git Board knows the pull request pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.'));
     },
     pullRequests: async ({ repoId }) => {
       const repo = target(repoId);
@@ -259,6 +279,11 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     tagsOnRemote: ({ repoId }) => tagsOnRemote(target(repoId)),
     compare: ({ repoId, from, into }) => compare(config.repo(repoId).path, from, into),
     compareDiff: ({ repoId, from, into, path: file, was }) => compareDiff(config.repo(repoId).path, from, into, file, was),
+    findCommits: ({ repoId, text, where }) => findCommits(config.repo(repoId).path, text, where),
+    blame: ({ repoId, path: file }) => blame(config.repo(repoId).path, file),
+    worktrees: ({ repoId }) => worktrees(target(repoId)),
+    submodules: ({ repoId }) => submodules(target(repoId)),
+    repoSetup: ({ repoId }) => readSetup(target(repoId)),
     lastCommit: ({ repoId }) => actions.lastCommit(target(repoId)),
     pushPreview: ({ repoId, branch }) => pushPreview(target(repoId), branch),
     fileHistory: ({ repoId, path: file, skip }) => fileHistory(config.repo(repoId).path, file, skip),
@@ -272,6 +297,30 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     stashDiff: ({ repoId, oid }) => read.stashDiff(config.repo(repoId).path, { oid: checkOid(oid) }),
 
     // Everyday actions
+    stopAction: ({ repoId }) => stop(config.repo(repoId).path),
+    setIdentity: ({ repoId, name, email }) => act(repoId, (r) => setIdentity(r, { name, email })),
+    setRemote: async ({ repoId, name, address }) => {
+      const done = await act(repoId, (r) => setRemote(r, name, address));
+      if (!config.repo(repoId).remote) config.updateRepo(repoId, { remote: done.name });
+      return done;
+    },
+    updateSubmodules: ({ repoId }) => act(repoId, updateSubmodules),
+    addWorktree: ({ repoId, branch, parent, name }) => act(repoId, (r) => addWorktree(r, branch, parent, name)),
+    removeWorktree: async ({ repoId, path: place, confirmed }) => confirmed ? act(repoId, async (r) => { const done = await removeWorktree(r, place); config.forgetFolder(place); return done; })
+      : confirm('Remove this worktree?', `This deletes the folder ${(await findWorktree(target(repoId), place)).path}, also files in it that git ignores. Its branch and commits stay. With uncommitted changes in it, nothing is deleted.`, 'Delete folder'),
+    openWorktree: async ({ repoId, path: place, with: program }) => {
+      const found = await findWorktree(target(repoId), place);
+      if (found.missing) fail('NO_FOLDER', 'The folder of this worktree was not found.');
+      if (program === 'terminal') await dialogs.openTerminal(found.path);
+      else if (program === 'editor') await dialogs.openEditor(config.data.prefs.editor, found.path, undefined, config.data.prefs.editorProgram);
+      else await dialogs.openFolder(found.path);
+    },
+    continueOperation: ({ repoId }) => undoable(repoId, 'Continue', continueOperation),
+    abortOperation: async ({ repoId, confirmed }) => {
+      if (confirmed) return act(repoId, abortOperation);
+      const { operation } = await read.readRepo(config.repo(repoId).path);
+      return confirm(`Stop this ${operation ?? 'operation'}?`, 'The branch goes back to how it was before. Conflict fixes made so far are lost.', `Stop ${operation ?? 'operation'}`);
+    },
     fetch: ({ repoId }) => act(repoId, actions.fetch),
     pull: ({ repoId, branch }) => undoable(repoId, 'Pull', (r) => actions.pull(r, branch)),
     pullAll: ({ repoId }) => undoable(repoId, 'Pull all branches', actions.pullAll),

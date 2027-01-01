@@ -39,8 +39,8 @@ const plan = async (repo: string, ref: string): Promise<{ tips: string[]; differ
 
 const dayOf = (day: string) => (/^\d{4}-\d{2}-\d{2}$/.test(day) ? day : fail('BAD_DATE', 'That is not a date.'));
 /** What git log needs for a filter: options, and the files to look at. A path matches any part of a name, in any case. */
-const filterArgs = ({ author, since, until, path }: HistoryFilter) => ({
-  how: [...(author?.trim() ? ['--fixed-strings', '--regexp-ignore-case', `--author=${author.trim()}`] : []),
+const filterArgs = ({ author, since, until, path, code }: HistoryFilter) => ({
+  how: [...(code?.trim() ? [`-S${code.trim()}`, '--regexp-ignore-case'] : []), ...(author?.trim() ? ['--fixed-strings', '--regexp-ignore-case', `--author=${author.trim()}`] : []),
     ...(since ? [`--since-as-filter=${dayOf(since)}T00:00:00`] : []), ...(until ? [`--until=${dayOf(until)}T23:59:59`] : [])],
   files: path?.trim() ? [`:(top,icase)*${path.trim().replaceAll('\\', '/').replace(/[*?[\]]/g, '\\$&')}*`] : [],
 });

@@ -1,7 +1,9 @@
-import { h, button, ago, plural, diffView, askText, ask, openMenu, asError, toast, type Child } from './ui.js';
+import { h, button, ago, plural, askText, ask, openMenu, asError, toast, type Child } from './ui.js';
 import { store, uiOf, api, act, run, report, redraw, clearCommit, pull, editorName, type RepoUi, type Slot, type Slots, type TabName } from './store.js';
 import { branchOptions, runNotice, sequencePanel } from './sequence.js';
-import { blockIsOn, partsOf, toggleBlock } from './parts.js';
+import { diffView } from './diff.js';
+import { blockIsOn, partsOf, toggleParts, unitsOf } from './parts.js';
+import { showBlame } from './blame.js';
 import { showFileHistory } from './file-history.js';
 import { layOut } from './graph.js';
 import { branchNames, graphCell, graphWidth } from './graph-view.js';
@@ -52,7 +54,7 @@ const startFixing = async (id: string, state: RepoView) => {
 };
 const stopFixing = (ui: RepoUi) => { if (ui.fixing) { ui.message = ui.fixing.message; ui.skip = ui.fixing.skip; ui.left = ui.fixing.left; ui.fixing = null; } };
 
-const blocksIn = (ui: RepoUi) => (ui.open?.data && 'blocks' in ui.open.data ? ui.open.data.blocks ?? [] : []);
+const blocksIn = (ui: RepoUi) => (ui.open?.data && 'blocks' in ui.open.data ? unitsOf(ui.open.data.text, ui.open.data.blocks ?? []).flat() : []);
 /** Commits. When chosen parts no longer fit, unticks those files, so they can't go in whole by accident. */
 const tryCommit = async (id: string, work: () => Promise<unknown>, success: string) => {
   const ui = uiOf(id);
@@ -68,7 +70,8 @@ const changesTab = (id: string, state: RepoView) => {
   const ui = uiOf(id);
   if (ui.fixing && ui.fixing.oid !== state.head.oid && !store.busy[id]) stopFixing(ui); // it is no longer the last commit
   const { fixing } = ui;
-  const merging = state.operation === 'merge';
+  const merging = !!state.operation;
+  const other = merging && state.operation !== 'merge' ? state.operation : null;
   const inRun = state.run?.status === 'resolving';
   const files = state.changes;
   const usable = files.filter((c) => c.kind !== 'conflict');
@@ -84,7 +87,7 @@ const changesTab = (id: string, state: RepoView) => {
         onchange: (e) => { ui.left.delete(c.path); if (e.target.checked) ui.skip.delete(c.path); else ui.skip.add(c.path); redraw(id); } }),
       button([h('span', { class: `kind ${c.kind}` }, KIND[c.kind]), h('span', { class: 'path', dir: 'auto', title: c.path }, c.from ? `${c.path} (was ${c.from})` : c.path)],
         () => { if (ui.open?.key === c.path) { ui.open = null; redraw(id); } else load(id, 'open', c.path, () => api('fileDiff', { repoId: id, path: c.path })); }, { class: 'file', 'data-key': `file-${c.path}`, 'aria-expanded': String(ui.open?.key === c.path) }),
-      part && h('span', { class: 'soft' }, `${part.all.length - part.off.size} of ${part.all.length} parts`),
+      part && h('span', { class: 'soft' }, `${part.all.length - part.off.size} of ${part.all.length} changed lines`),
       c.kind !== 'deleted' && button('Open', () => report(api('openEditor', { repoId: id, path: c.path })), { class: 'quiet', title: `Open in ${editorName()}`, 'aria-label': `Open ${c.path} in ${editorName()}` }),
       c.untracked && button('Ignore', ignoreMenu(id, c.path), { class: 'quiet', disabled: busy, title: 'Leave it out of git with a line in .gitignore', 'aria-label': `Ignore ${c.path}`, 'data-key': `ignore-${c.path}` }),
       c.kind === 'conflict' && !filled(c) && fixButton(id, c.path, busy),
@@ -92,8 +95,8 @@ const changesTab = (id: string, state: RepoView) => {
       c.kind === 'conflict' && button('Mark resolved', () => markResolved(id, c.path), { disabled: busy })),
     filled(c) && h('p', { class: 'soft filled' }, 'Filled in the way you fixed this conflict before. Check it, then mark it resolved.'),
     ui.open?.key === c.path && [
-      h('div', { class: 'row' }, h('span', { class: 'soft grow' }, !merging && ui.open.data && 'blocks' in ui.open.data && ui.open.data.blocks ? 'Tick the parts to commit' : ''), c.kind !== 'new' && button('File history', () => showFileHistory(id, c.from ?? c.path), { class: 'quiet' })),
-      diffView(ui.open.data, merging ? undefined : { isOn: (b) => blockIsOn(ui, c.path, b), toggle: (b) => { toggleBlock(ui, c.path, blocksIn(ui), b); redraw(id); } })]);
+      h('div', { class: 'row' }, h('span', { class: 'soft grow' }, !merging && ui.open.data && 'blocks' in ui.open.data && ui.open.data.blocks ? 'Tick the parts or lines to commit' : ''), c.kind !== 'new' && [button('File history', () => showFileHistory(id, c.from ?? c.path), { class: 'quiet' }), c.kind !== 'deleted' && !(ui.open.data && 'images' in ui.open.data && !ui.open.data.text.includes('\n@@')) && button('Who changed it', () => showBlame(id, c.path), { class: 'quiet', title: 'Who last changed each line' })]),
+      diffView(ui.open.data, { path: c.path, picker: merging ? undefined : { isOn: (b) => blockIsOn(ui, c.path, b), toggle: (ids) => { toggleParts(ui, c.path, blocksIn(ui), ids); redraw(id); } } })]);
   };
   const fixLast = () => state.head.oid && !state.head.unborn && button('Fix last commit', () => startFixing(id, state), { class: 'quiet', disabled: busy, title: 'Change its message or add files, while it is not pushed', 'data-key': 'fix-last' });
   if (!files.length && !merging && !fixing) return h('div', { class: 'panel' }, h('p', { class: 'empty' }, 'No uncommitted changes.'), h('div', { class: 'row' }, fixLast()));
@@ -105,7 +108,14 @@ const changesTab = (id: string, state: RepoView) => {
       button(ticked.length === usable.length ? 'Untick all' : 'Tick all', () => { ui.left.clear(); ui.skip = new Set<string>(ticked.length === usable.length ? usable.map((c) => c.path) : []); redraw(id); }, { class: 'quiet' })),
     h('ul', { class: 'file-list', 'data-scroll': 'files' }, files.slice(0, 500).map(row)),
     files.length > 500 && h('p', { class: 'empty' }, `${files.length - 500} more files are not shown, but ticked ones are still committed.`),
-    merging ? !inRun && h('div', { class: 'row' },
+    other ? h('div', { class: 'row' },
+      button(`Continue ${other}`, async () => {
+        const r = await run(id, 'Continuing', 'continueOperation', {}, (v) => v.status === 'finished' && `The ${other} is finished.`);
+        if (r?.status === 'conflict') toast(`Stopped at the next conflict, in: ${r.files.join(', ')}.`, 'error');
+        if (r?.status === 'paused') toast(`The ${other} stopped again, where it was told to.`);
+      }, { class: 'primary', disabled: busy || files.some((c) => c.kind === 'conflict') }),
+      button(`Stop ${other}`, () => run(id, 'Stopping', 'abortOperation', {}, `The ${other} was stopped. The branch is back where it was.`), { disabled: busy }))
+      : merging ? !inRun && h('div', { class: 'row' },
       button('Finish merge', () => run(id, 'Finishing', 'finishMerge', {}, 'Merge committed.'), { class: 'primary', disabled: busy || files.some((c) => c.kind === 'conflict') }),
       button('Stop merge', () => run(id, 'Stopping', 'abortMerge', {}, 'Merge stopped.')))
       : h('form', { class: 'commit', onsubmit: async (e) => {
@@ -178,6 +188,7 @@ const commitActions = (id: string, state: RepoView, oid: string) => {
   return h('div', { class: 'row commit-actions' },
     button('New branch here', () => newBranch(id, oid), { disabled: busy }), button('Tag', () => newTag(id, oid, `commit ${oid.slice(0, 10)}`), { disabled: busy }),
     here && button('Revert', revert, { disabled: busy, title: `Take these changes back with a new commit on ${state.head.branch}` }),
+    button('Copy id', async () => { await report(api('copyText', { text: oid })); toast('Copied the commit id.'); }, { class: 'quiet', title: oid }),
     store.config.repos[id].remote && button('Open on website', () => report(api('openCommit', { repoId: id, oid })), { class: 'quiet' }));
 };
 
@@ -250,7 +261,7 @@ const historyTab = (id: string, state: RepoView) => {
     return h('div', { class: 'detail' }, h('pre', { dir: 'auto' }, open.data.message), h('p', { class: 'soft' }, `Commit ${open.key.slice(0, 10)}`), commitActions(id, state, open.key), placesList(id, open.key), h('ul', { class: 'file-list' }, open.data.files?.map((f) => h('li', {},
       button([h('span', { class: `kind ${f.kind}` }, KIND[f.kind]), h('span', { class: 'path', dir: 'auto' }, f.path)],
         () => { const k = `${open.key} ${f.path}`; if (ui.commitFile?.key === k) { ui.commitFile = null; redraw(id); } else load(id, 'commitFile', k, () => api('commitDiff', { repoId: id, oid: open.key, path: f.path, from: f.from })); }, { class: 'file' }),
-      ui.commitFile?.key === `${open.key} ${f.path}` && [h('div', { class: 'row' }, h('span', { class: 'grow' }), button('File history', () => showFileHistory(id, f.path), { class: 'quiet' })), diffView(ui.commitFile.data)]))));
+      ui.commitFile?.key === `${open.key} ${f.path}` && [h('div', { class: 'row' }, h('span', { class: 'grow' }), button('File history', () => showFileHistory(id, f.path), { class: 'quiet' })), diffView(ui.commitFile.data, { path: f.path })]))));
   };
   return h('div', { class: 'panel' },
     behind ? h('div', { class: 'notice' },
@@ -263,13 +274,13 @@ const historyTab = (id: string, state: RepoView) => {
         h('option', { value: 'local' }, 'All local branches'), h('option', { value: 'all' }, 'All branches, remote ones too'), branchOptions(state, several ? null : wanted))),
       button('Compare branches', () => compareBranches(id, wanted.startsWith('refs/') ? wanted : undefined), { class: 'quiet', disabled: refs.length < 2, 'data-key': 'compare' }),
       h('label', { class: 'check', title: whole ? 'Draw the lines between commits' : 'Shown when every commit is listed, without a search' }, h('input', { type: 'checkbox', checked: store.config.prefs.graph, disabled: !whole, 'data-key': 'graph', onchange: async (e) => { store.config.prefs.graph = e.target.checked; redraw(id); await report(api('setPrefs', { prefs: { graph: e.target.checked } })); } }), 'Graph'), h('span', { class: 'grow' }),
-      button(ui.filter ? 'Clear filter' : 'Filter', () => { clearTimeout(ui.filterTimer); ui.filterTyped = {}; ui.filter = ui.filter ? null : {}; ui.commit = null; redraw(id); }, { class: 'quiet', 'aria-expanded': String(!!ui.filter), title: 'By author, day or file', 'data-key': 'filter' }),
+      button(ui.filter ? 'Clear filter' : 'Filter', () => { clearTimeout(ui.filterTimer); ui.filterTyped = {}; ui.filter = ui.filter ? null : {}; ui.commit = null; redraw(id); }, { class: 'quiet', 'aria-expanded': String(!!ui.filter), title: 'By author, day, file or changed text', 'data-key': 'filter' }),
       h('input', { type: 'search', placeholder: 'Find by message or commit id', 'aria-label': 'Find a commit', 'data-key': 'history-search', value: ui.historyTyped ?? search, oninput: (e) => {
         ui.historyTyped = e.target.value;
         clearTimeout(ui.historyTimer);
         ui.historyTimer = setTimeout(() => { ui.historySearch = ui.historyTyped?.trim(); ui.commit = null; redraw(id); }, 300);
       } })),
-      ui.filter && h('div', { class: 'row history-filter' }, filterField('author', 'Author', 'text', 'Name or email'), filterField('path', 'File', 'text', 'Part of its name or folder'), filterField('since', 'From', 'date'), filterField('until', 'To', 'date')),
+      ui.filter && h('div', { class: 'row history-filter' }, filterField('author', 'Author', 'text', 'Name or email'), filterField('path', 'File', 'text', 'Part of its name or folder'), filterField('code', 'Changed text', 'text', 'Added or removed'), filterField('since', 'From', 'date'), filterField('until', 'To', 'date')),
       state.remoteBranches.length > 0 && h('div', { class: 'tabs small only-tabs', role: 'tablist', 'aria-label': 'Which commits' },
         sideTab(undefined, 'Everything', 'Commits without a mark are both here and on the remote'),
         sideTab('remote', `↓ Remote only${count(counts?.remote)}`, 'Fetched from the remote, not in your local branch yet'),

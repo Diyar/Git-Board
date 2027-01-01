@@ -53,10 +53,14 @@ Git Board is built and used on Windows. The macOS and Linux versions are newer a
 ## Features
 
 - **Workspace:** a group of repos shown side by side. A repo can be in several.
-- **Clone repos:** under Add repos. Paste one or many addresses and choose a folder. To set up a new computer or a colleague, Copy repo addresses in the `⋯` menu beside the workspace gives you the list. Sign-in details are left out of it.
+- **Clone repos:** under Add repos. Paste one or many addresses and choose a folder. Shows how far each is, with a Stop button, and brings in submodules. To set up a new computer or a colleague, Copy repo addresses in the `⋯` menu beside the workspace gives you the list. Sign-in details are left out of it.
 - **Selected repos:** the top row of buttons acts on every ticked repo and reports each result. Repos an action doesn't fit are skipped.
 - **Update everything:** in every ticked repo, fetches, pulls every branch that is only behind and runs a merge sequence. A repo that stops at a conflict doesn't hold up the others. One summary at the end, with one button to push what was merged.
 - **Commit in several repos:** Commit in the top row makes one commit per ticked repo, with the same message.
+- **Pull requests in several repos:** under More in the top row. Pushes each branch if needed, then opens one page per repo with both branches and a shared title filled in (the title on GitHub and GitLab).
+- **More in every ticked repo:** merge one branch into another, delete a branch, clean up finished branches, or stash everything.
+- **Find commits:** in every branch of every repo of the workspace, by message, author or changed code. Choosing one opens it in History.
+- **New repo:** under Add repos. Makes an empty one, or turns a folder you already have into one.
 - **Tags:** under Branches, and on a commit in History. Tag in the top row gives every ticked repo the same tag. A tag can only be pushed once its commit is on the remote, and a tag that is already there is never replaced.
 - **Merge sequence:** saved merge steps, run in order with one button. Pushing is separate. Save several per repo, such as a daily update and a release: with two or more, the Merge tab lists them with what each would merge now, and remembers the one you choose.
 - **New commits:** click a branch's `↓` count to see only the commits its remote copy has and it doesn't, with a Pull button. Your current branch isn't affected.
@@ -65,14 +69,21 @@ Git Board is built and used on Windows. The macOS and Linux versions are newer a
 - **Pull all branches:** fetches, then updates every branch that is only behind its remote copy, without switching. Branches with commits on both sides are skipped and named.
 - **Undo:** appears after a commit, pull, merge, brought commit or deleted branch, and puts the branches back. An undone commit's changes stay in your files. Works several times in a row, until the result is pushed, the branches move some other way, or the app closes. Uncommitted work is never overwritten.
 - **Revert a commit:** open a commit in History to take its changes back with a new commit, also after it was pushed. If later commits changed the same lines, nothing changes and the files are named.
-- **Find in History:** by words or commit id, and with Filter by author, days or file.
+- **Find in History:** by words or commit id, and with Filter by author, days, file or changed text.
 - **Compare branches:** in History and in a branch's `⋯` menu. Shows the commits one branch has and another doesn't, and the files that merging would change or that would conflict.
 - **Create pull request:** in a branch's `⋯` menu. Pushes the branch if needed, then opens the page of Azure DevOps, GitHub, GitLab or Bitbucket with both branches filled in.
-- **Pull requests:** off until you turn it on under Settings, Fetching. Shows the open pull requests of your branches with their checks and reviews, beside each branch and under Today. Works with GitHub, GitLab and Azure DevOps, using the sign-in git already has for the repo. It only reads.
-- **Commit part of a file:** open an edited file under Changes and tick the parts to commit. The rest stays uncommitted. Files that are new, renamed or not UTF-8 text are only committed whole. Write with AI still looks at the whole file.
+- **Pull requests:** off until you turn it on under Settings, Fetching. Shows the open pull requests of your branches with their checks and reviews, beside each branch and under Today. Also lists the ones that wait for your review, and notifies you when checks fail, a review comes in or someone asks for yours. Works with GitHub, GitLab, Azure DevOps and Bitbucket, using the sign-in git already has for the repo. It only reads.
+- **Commit part of a file:** open an edited file under Changes and tick the parts or single lines to commit. The rest stays uncommitted. Files that are new, renamed or not UTF-8 text are only committed whole. Write with AI still looks at the whole file.
 - **Look before you push:** every push first shows its commits and files, and warns about conflict markers and what looks like passwords or keys, in any of the commits going out. It compares with the last fetch. Settings, General can limit it to problems only. The check can miss things.
 - **Remembered conflict fixes:** a conflict you resolved before is filled in the same way next time and stays marked as a conflict until you have checked it. Start over brings the conflict back and forgets the fix. This uses git's own `rerere`, which keeps its notes in the repo's `.git/rr-cache`; once that folder exists, git also uses it on the command line. Set `rerere.enabled` to `false` in a repo to turn it off.
 - **File history:** in a repo's `⋯` menu, and above the diff of a file. Follows the file through renames.
+- **Who changed each line:** in a repo's `⋯` menu, and above the diff of a file.
+- **Diffs:** coloured by language, in one column or side by side. Pictures are shown before and after.
+- **Rebase, cherry-pick and revert:** when one that you started elsewhere stops at a conflict, resolve it under Changes, then continue or stop it there.
+- **Worktrees:** in a repo's `⋯` menu. Open a second branch in a folder of its own, beside the first, and show it on the board. One with uncommitted changes is never removed.
+- **Submodules:** in the `⋯` menu of a repo that has them. Shows which are missing or at another commit, and updates them.
+- **Repo settings:** in a repo's `⋯` menu. The name and email for commits in this repo, its remotes and their addresses, and protected branches.
+- **Stop:** ends a fetch, pull or push that takes too long.
 - **Release notes:** in Compare branches. A list of the commits to edit and copy, which AI can rewrite for users.
 - **Search:** `Ctrl+K` (`⌘K` on a Mac) finds branches, repos and actions by a few letters. Settings, Shortcuts lists the other keys.
 - **Beside the clock:** closing the window keeps Git Board running, so it can notify you. Quit from the icon's right-click menu. Turn this off, or start Git Board when you sign in (Windows and macOS), under Settings, General.
@@ -82,7 +93,7 @@ Git Board is built and used on Windows. The macOS and Linux versions are newer a
 - **Rename a branch, or start one from any commit:** in a branch's `⋯` menu, and on a commit in History. Merge sequences follow the new name; the copy on the remote keeps the old one.
 - **Clean up:** under Branches. Lists local branches whose commits are all in another branch, that were squashed or rebased into a protected branch or one of your merge sequences, or whose remote copy was deleted, and deletes the ones you tick.
 - **Open a commit on its website:** on a commit in History, for GitHub, GitLab, Azure DevOps and Bitbucket.
-- **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code or Grok Build (formerly Cursor), chosen under Settings, Editor.
+- **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code, Grok Build (formerly Cursor) or any program you choose, under Settings, Editor.
 - **Notifications:** new commits found by automatic fetching, and newly expected conflicts, while another window is in front. Covers the open workspace, or every repo while Today is open. Turn off under Settings, Fetching.
 - **My work:** under Today. Your own commits in every repo by day, ready to copy as text. Found by the email address git uses in each repo.
 - **Today:** what needs you across all workspaces: merges, conflicts, branches to pull or push, uncommitted files and old stashes.
@@ -110,7 +121,7 @@ Off until you choose a provider under Settings, AI: Claude, OpenAI, Google Gemin
 
 ## What it never does
 
-Force push, hard reset, discard changes, rebase, delete remote branches, replace a tag on the remote, or delete a branch whose commits are in no other branch. Clean up makes one exception, for a branch whose changes are all in another branch as different commits, as after a squash merge.
+Force push, hard reset, discard changes, start a rebase, delete remote branches, replace a tag on the remote, or delete a branch whose commits are in no other branch. Clean up makes one exception, for a branch whose changes are all in another branch as different commits, as after a squash merge.
 
 ## Settings
 

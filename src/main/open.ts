@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fail } from './git/run';
 import type { Prefs } from '../shared/types';
 
-type Editor = Prefs['editor'];
+type Editor = Exclude<Prefs['editor'], 'custom'>;
 interface Known { name: string; /** Its command and Mac apps, outside Windows. */ unix: string; apps: string[]; command: string; up: string; programs: string[]; folders: string[]; shortcuts: string[] }
 const EDITORS: Record<Editor, Known> = {
   vscode: { name: 'VS Code', unix: 'code', apps: ['Visual Studio Code'], command: 'code.cmd', up: '..', programs: ['Code.exe'], folders: ['Microsoft VS Code'], shortcuts: ['Visual Studio Code'] },
@@ -41,7 +41,12 @@ const start = (command: string, args: string[], cwd: string) => new Promise<void
   child.once('error', reject);
   child.once('spawn', () => { child.unref(); resolve(); });
 });
-export const openEditor = async (targetOf: Computer['targetOf'], editor: Editor, folder: string, file?: string) => {
+export const openEditor = async (targetOf: Computer['targetOf'], editor: Prefs['editor'], folder: string, file?: string, program = '') => {
+  if (editor === 'custom') {
+    if (!program || !fs.existsSync(program)) fail('NO_EDITOR', 'The program you chose was not found. Choose it again under Settings, Editor.');
+    const open = file ? path.join(folder, file) : folder; // programs differ in what else they accept
+    return program.endsWith('.app') ? start('open', ['-a', program, open], folder) : start(program, [open], folder);
+  }
   const exe = (process.platform === 'win32' ? findEditor(editor, process.env, { targetOf }) : findUnixEditor(editor, process.env, process.platform === 'darwin')) ?? fail('NO_EDITOR', `${EDITORS[editor].name} was not found on this computer. Choose another editor under Settings, Editor.`);
   await start(exe, [folder, ...(file ? ['--goto', path.join(folder, file)] : [])], folder);
 };

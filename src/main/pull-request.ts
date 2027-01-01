@@ -42,7 +42,7 @@ export const commitUrl = (remote: string, oid: string): string | null => {
 };
 
 /** The page for a new pull request with both branches filled in, or null for a host this doesn't know. */
-export const pullRequestUrl = (remote: string, from: string, into: string): string | null => {
+export const pullRequestUrl = (remote: string, from: string, into: string, title = ''): string | null => {
   const at = parse(remote.trim());
   if (!at) return null;
   const { host } = at;
@@ -50,8 +50,8 @@ export const pullRequestUrl = (remote: string, from: string, into: string): stri
   const [a, b] = [encodeURIComponent(from), encodeURIComponent(into)];
   const azure = azureRepo(at);
   if (azure) return `${azure.web}/pullrequestcreate?sourceRef=${a}&targetRef=${b}`;
-  if (isGitHub(host)) return `https://${host}/${path}/compare/${encoded(into)}...${encoded(from)}?expand=1`;
-  if (isGitLab(host)) return `https://${host}/${path}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${a}&merge_request%5Btarget_branch%5D=${b}`;
+  if (isGitHub(host)) return `https://${host}/${path}/compare/${encoded(into)}...${encoded(from)}?expand=1${title && `&title=${encodeURIComponent(title)}`}`;
+  if (isGitLab(host)) return `https://${host}/${path}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${a}&merge_request%5Btarget_branch%5D=${b}${title && `&merge_request%5Btitle%5D=${encodeURIComponent(title)}`}`;
   if (host === 'bitbucket.org') return `https://${host}/${path}/pull-requests/new?source=${a}&dest=${b}`;
   return null;
 };

@@ -46,10 +46,10 @@ test('a file that changed meanwhile is refused and nothing is committed; the use
   write(repo, 'f', lines(40, { 2: 'other', 38: 'B' })); await assert.rejects(save(at(repo), [chosen], 'X'), code('BLOCKS_CHANGED')); assert.equal(sh(repo, 'rev-parse', 'HEAD'), head);
   await save(at(repo), [await part(repo, 'f', 0)], 'X'); assert.equal(sh(repo, 'show', 'HEAD:f'), lines(40, { 2: 'other' }).trim());
 });
-test('blocks can be added to the last commit; one block, new and non-UTF-8 files are only committed whole', async () => {
+test('blocks can be added to the last commit; new and non-UTF-8 files are only committed whole', async () => {
   const repo = makeRepo(); commit(repo, 'f', lines(40)); write(repo, 'f', lines(40, { 2: 'A', 38: 'B' })); const R = at(repo);
   await fixLastCommit(R, (await lastCommit(R)).oid, [await part(repo, 'f', 0)], 'Fixed'); assert.equal(sh(repo, 'show', 'HEAD:f'), lines(40, { 2: 'A' }).trim()); assert.equal(sh(repo, 'rev-list', '--count', 'HEAD'), '2');
-  write(repo, 'new', lines(40)); assert.deepEqual([(await blocksOf(repo, 'f')).length, (await blocksOf(repo, 'new')).length], [0, 0]);
+  write(repo, 'new', lines(40)); assert.deepEqual([(await blocksOf(repo, 'f')).length, (await blocksOf(repo, 'new')).length], [1, 0]);
   fs.writeFileSync(path.join(repo, 'old'), Buffer.from(lines(40, { 2: 'caf\u00e9', 38: '\u00e9' }), 'latin1')); sh(repo, 'add', 'old'); sh(repo, 'commit', '-qm', 'o');
   fs.writeFileSync(path.join(repo, 'old'), Buffer.from(lines(40, { 2: '\u00e8', 38: '\u00e8' }), 'latin1')); assert.equal((await blocksOf(repo, 'old')).length, 0);
 });
