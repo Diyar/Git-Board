@@ -343,3 +343,6 @@ dialog.palette { width: min(620px, calc(100vw - 32px)); margin-top: 12vh; }
 .toast.cloning { border-left-color: var(--track); } .cloning b { font-weight: 600; } .cloning small { display: block; } .cloning li { display: flex; align-items: center; gap: 8px; } .cloning li .soft { white-space: nowrap; }
 .diff-tools button[aria-pressed=true] { background: var(--fill); color: var(--track); } .diff-tools button[aria-pressed=true]:hover:not(:disabled) { background: var(--fill-hover); }
 .kind.conflict { display: inline; padding: 0; border: 0; }
+.pick-bar { background: var(--well); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; } .pick-bar .inline { margin: 0; }
+.past { max-height: 50vh; overflow-y: auto; } .compared .grow { min-width: 0; } .compared .mark { margin: 0; }
+button[aria-pressed=true][data-key=pick] { background: var(--fill); color: var(--track); }

@@ -1,9 +1,10 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { app, BrowserWindow, Menu, Notification, Tray, clipboard, nativeImage, ipcMain, dialog, nativeTheme, safeStorage, shell, session } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, nativeImage, ipcMain, dialog, nativeTheme, safeStorage, screen, shell, session } from 'electron';
 import { Config } from './config';
 import { createApi } from './api';
 import { openEditor, openTerminal } from './open';
+import { readPlace, type Place } from './window-place';
 import { identityOf, keepStartEntry } from './identity';
 import { onActivity } from './git/run';
 import { createProviders } from './ai/providers';
@@ -64,9 +65,12 @@ const titleBar = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUse
 let tray: Tray | null = null;
 let quitting = false;
 let startHidden = false;
-const showWindow = () => { startHidden = false; if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); };
+/** Maximizing also shows a window, so it waits until the window may be seen. */
+let maximize = false;
+const reveal = (board: BrowserWindow) => { if (maximize) { maximize = false; board.maximize(); } board.show(); };
+const showWindow = () => { startHidden = false; if (!win || win.isDestroyed()) return; if (win.isMinimized()) win.restore(); reveal(win); win.focus(); };
 const useTray = (on: boolean) => {
-  if (!on || isDev) { tray?.destroy(); tray = null; if (win && !win.isVisible() && !startHidden) win.show(); return; }
+  if (!on || isDev) { tray?.destroy(); tray = null; if (win && !win.isVisible() && !startHidden) reveal(win); return; }
   if (tray) return;
   tray = new Tray(windows ? path.join(root, 'assets/icon.ico') : nativeImage.createFromPath(path.join(root, 'assets/icon.png')).resize({ width: mac ? 18 : 24 }));
   tray.setToolTip(title);
@@ -88,8 +92,11 @@ const makeUpdates = () => {
 };
 
 const createWindow = () => {
+  const placeFile = path.join(app.getPath('userData'), 'window.json');
+  const place = readPlace(placeFile, screen.getAllDisplays().map((d) => d.workArea));
+  maximize = !!place?.maximized;
   const board = win = new BrowserWindow({
-    width: 1360, height: 900, minWidth: 560, minHeight: 480, title, show: false,
+    ...(place ? { x: place.x, y: place.y, width: place.width, height: place.height } : { width: 1360, height: 900 }), minWidth: 560, minHeight: 480, title, show: false,
     icon: path.join(root, windows ? 'assets/icon.ico' : 'assets/icon.png'), titleBarStyle: 'hidden', titleBarOverlay: titleBar(), backgroundMaterial: 'mica',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -99,7 +106,16 @@ const createWindow = () => {
   const recolour = () => { if (!mac) board.setTitleBarOverlay(titleBar()); }; // a Mac colours its own buttons
   nativeTheme.on('updated', recolour);
   win.on('closed', () => nativeTheme.off('updated', recolour));
-  win.once('ready-to-show', () => { if (!startHidden) board.show(); });
+  win.once('ready-to-show', () => { if (!startHidden) reveal(board); });
+  const keepPlace = () => {
+    const now: Place = { ...board.getNormalBounds(), maximized: board.isMaximized() || maximize };
+    try { fs.writeFileSync(placeFile, JSON.stringify(now)); } catch { /* it opens at the usual size next time */ }
+  };
+  let moved: NodeJS.Timeout | undefined;
+  const later = () => { clearTimeout(moved); moved = setTimeout(() => { if (!board.isDestroyed()) keepPlace(); }, 500); };
+  for (const event of ['resize', 'move', 'maximize', 'unmaximize'] as const) board.on(event as 'resize', later);
+  board.on('close', keepPlace);
+  board.on('closed', () => clearTimeout(moved));
   win.on('close', (e) => {
     if (quitting || !tray) return;
     e.preventDefault();
@@ -149,7 +165,7 @@ else {
     });
     // Automated checks point this at a fake server. A built app ignores it.
     const endpoints = !app.isPackaged && process.env.GIT_BOARD_AI_ENDPOINTS ? JSON.parse(process.env.GIT_BOARD_AI_ENDPOINTS) : {};
-    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys, updates });
+    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys, updates, undoFile: path.join(app.getPath('userData'), 'undo.json') });
     ipcMain.handle('call', (_event, name, args) => call(name, args));
     onActivity((entry) => emit('activity', entry));
     // On a Mac, copy, paste and Quit only have shortcuts when a menu holds them.

@@ -36,6 +36,10 @@ export type RepoUi = { [K in keyof Slots]?: Slot<Slots[K]> | null } & {
   historyTimer?: ReturnType<typeof setTimeout>;
   /** The branch whose new remote commits are shown. */
   incoming?: string | null;
+  /** Commits ticked to bring to another branch, while that is going on. */
+  picks?: Set<string> | null;
+  /** The branch to bring them to. */
+  pickInto?: string;
   /** The last commit while it is being changed, and what the form held before. */
   fixing?: { oid: string; message: string; skip: Set<string>; left: LeftOut } | null;
   /** What the AI is working on: 'commit' or a file. */
@@ -84,7 +88,8 @@ export const onChange = (fns: typeof hooks) => Object.assign(hooks, fns);
 export const redraw = (id: string) => hooks.repo(id);
 export const redrawAll = () => hooks.all();
 
-export const uiOf = (id: string): RepoUi => (store.ui[id] ??= { tab: 'changes', scope: 'local', search: '', message: '', skip: new Set(), left: new Map(), open: null, history: null, stash: null });
+export const freshUi = (): RepoUi => ({ tab: 'changes', scope: 'local', search: '', message: '', skip: new Set(), left: new Map(), open: null, history: null, stash: null });
+export const uiOf = (id: string): RepoUi => (store.ui[id] ??= freshUi());
 /** Empties the commit form of a repo after its commit was made. */
 export const clearCommit = (id: string) => Object.assign(uiOf(id), { message: '', skip: new Set(), left: new Map(), open: null, history: null, fixing: null });
 export const editorName = () => {
@@ -214,10 +219,11 @@ export const asSentences = ({ updated, diverged, blocked }: PullAllResult) => ({
     ...blocked.map((b) => `${b.branch} was not updated. ${b.message}`)],
 });
 
-const withStash = async <T>(attempt: (stashFirst: boolean) => Promise<T>) => {
+/** Tries something that uncommitted changes can be in the way of, and then offers to stash them. */
+export const withStash = async <T>(attempt: (stashFirst: boolean) => Promise<T>) => {
   try { return await attempt(false); } catch (e) {
     if (!(e instanceof ApiError) || e.code !== 'SWITCH_BLOCKED') throw e;
-    const yes = await ask({ title: 'Your changes are in the way', action: 'Stash and switch',
+    const yes = await ask({ title: 'Your changes are in the way', action: 'Stash and go on',
       message: `${e.message} Stash them first? You can bring them back from the Stashes tab.` });
     return yes ? attempt(true) : undefined;
   }
@@ -225,6 +231,7 @@ const withStash = async <T>(attempt: (stashFirst: boolean) => Promise<T>) => {
 export const switchBranch = (id: string, branch: string, remote = false) => withStash((stashFirst) =>
   act(id, 'Switching', remote ? 'switchToRemote' : 'switchTo', { branch, stashFirst }));
 export const resolveRun = (id: string) => withStash((stashFirst) => act(id, 'Starting the merge', 'resolve', { stashFirst }));
+export const startHere = (id: string, args: Omit<RepoArgs<'startHere'>, 'stashFirst'>) => withStash((stashFirst) => act(id, 'Starting', 'startHere', { ...args, stashFirst }));
 export const report = async <T>(promise: Promise<T>, success?: string): Promise<T | undefined> => {
   try { const v = await promise; if (v !== undefined && success) toast(success); return v; } catch (e) { toast(asError(e).message, 'error'); return undefined; }
 };

@@ -135,6 +135,14 @@ class Config {
     this.dropUnused();
     this.save();
   }
+  moveWorkspace(id: string, by: number) {
+    const list = this.data.workspaces;
+    const at = list.indexOf(this.workspace(id));
+    const to = at + by;
+    if (!Number.isInteger(to) || to < 0 || to >= list.length) return;
+    list.splice(to, 0, ...list.splice(at, 1));
+    this.save();
+  }
   selectWorkspace(id: string) { this.data.activeWorkspace = this.workspace(id).id; this.save(); }
   addRepo(workspaceId: string, fields: { path: string } & Partial<RepoConfig>) {
     const w = this.workspace(workspaceId);

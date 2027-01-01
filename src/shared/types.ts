@@ -77,8 +77,8 @@ export interface RepoUnusable {
 }
 export interface StepPreview { count: number; waits: boolean; missing: string | null; off?: true }
 export interface RepoView extends RepoRead { previews: StepPreview[][]; run: Run | null; undo: Undoable | null }
-/** The last action that can still be undone. `keepsFiles`: what it committed goes back to being uncommitted. */
-export interface Undoable { label: string; branches: string[]; keepsFiles: boolean }
+/** The last action that can still be undone. `keepsFiles`: what it committed goes back to being uncommitted. `at` is when it was done, in milliseconds. */
+export interface Undoable { label: string; branches: string[]; keepsFiles: boolean; at: number }
 export type RepoState = RepoView | RepoUnusable;
 /** Files expected to conflict in a step, or null when that can't be known. */
 export type StepForecast = { files: string[] } | null;
@@ -87,6 +87,14 @@ export type StepForecast = { files: string[] } | null;
 export interface Images { before?: string; after?: string }
 /** `blocks` names each changed part, in order, when parts of the file can be committed separately. */
 export interface Diff { text: string; truncated?: boolean; blocks?: string[]; images?: Images }
+/** Ways to look at a diff: without changes in spaces, and with more lines around each change. */
+export interface DiffHow { noSpace?: boolean; more?: boolean }
+/** `ours` is the version of the branch the files are on, `theirs` the one coming in. */
+export type ConflictSide = 'ours' | 'theirs';
+/** Where a branch was before. `what` is git's note about what moved it; `lost` means no branch or tag has the commit now. */
+export interface PastSpot { oid: string; date: string; what: string; subject: string; lost: boolean }
+/** What helps with writing a commit: the repo's template, and who else commits here. */
+export interface CommitHelp { template: string | null; people: { name: string; email: string }[] }
 export interface Commit { oid: string; parents: string[]; author: string; date: string; subject: string }
 export type Side = 'remote' | 'local';
 /** The commit is only on this side of the branch. No branch: a remote commit that none of the local branches has. */
@@ -172,8 +180,10 @@ export type PullResult =
   | { status: 'diverged'; branch: string; ahead: number; behind: number; upstream: string };
 /** What pulling every branch did. Branches that had nothing to pull are left out. */
 export interface PullAllResult { updated: { branch: string; count: number }[]; diverged: string[]; blocked: { branch: string; message: string }[] }
-export type BringResult = { status: 'brought'; branch: string } | { status: 'conflict'; branch: string; files: string[] };
+export type BringResult = { status: 'brought'; branch: string; count: number } | { status: 'conflict'; branch: string; files: string[] };
 export type RevertResult = { status: 'reverted'; branch: string } | { status: 'conflict'; branch: string; files: string[] };
+/** `resolving`: the conflicts are in the files now, to be resolved under Changes. */
+export interface StartedHere { status: 'resolving' | 'finished'; branch: string; files: string[] }
 export interface MarkResult { markers: string[]; resolved: string[] }
 export interface CommitSuggestion { message: string; notSent: string[]; shortened: string[] }
 export interface FixRegion { line: number; ours: string; base: string | null; theirs: string; suggestion: string; note: string; sure: boolean }
@@ -195,6 +205,8 @@ export interface Api {
   addWorkspace: Action<{ name: string }, Workspace>;
   renameWorkspace: Action<{ workspaceId: string; name: string }, void>;
   removeWorkspace: Action<{ workspaceId: string }, void>;
+  /** Moves a workspace in the list, by so many places. */
+  moveWorkspace: Action<{ workspaceId: string; by: number }, void>;
   selectWorkspace: Action<{ workspaceId: string }, void>;
   setPrefs: Action<{ prefs: Partial<Prefs> }, void>;
   getInfo: Action<{}, { version: string; git: string; settingsFile: string }>;
@@ -230,6 +242,8 @@ export interface Api {
   pullRequests: Action<Repo, PullRequests>;
   /** Opens the page of a pull request that `pullRequests` listed. */
   showPullRequest: Action<Repo & { number: number }, void>;
+  /** Gets the branch of a pull request that `pullRequests` listed, and switches to it. */
+  checkOutRequest: Action<Repo & { number: number; stashFirst?: boolean }, BranchDone<'switched' | 'already-there'> & { diverged: boolean }>;
   /** Opens a commit on the git host's website. */
   openCommit: Action<Repo & { oid: string }, void>;
   copyText: Action<{ text: string }, void>;
@@ -242,7 +256,7 @@ export interface Api {
   importSettings: Asking<{}, boolean>;
 
   readRepo: Action<Repo, RepoState>;
-  fileDiff: Action<Repo & { path: string }, Diff>;
+  fileDiff: Action<Repo & { path: string; how?: DiffHow }, Diff>;
   log: Action<Repo & { ref: string; skip?: number; notIn?: string; search?: string }, Commit[]>;
   /** `ref` is a full ref, 'local' for every local branch with its remote copy, or 'all'. */
   history: Action<Repo & { ref: string; side?: Side; skip?: number; search?: string; filter?: HistoryFilter }, HistoryPage>;
@@ -251,7 +265,7 @@ export interface Api {
   tagsOnRemote: Action<Repo, string[] | null>;
   forecast: Action<Repo, StepForecast[][]>;
   compare: Action<Repo & { from: string; into: string }, Comparison>;
-  compareDiff: Action<Repo & { from: string; into: string; path: string; was?: string }, Diff>;
+  compareDiff: Action<Repo & { from: string; into: string; path: string; was?: string; how?: DiffHow }, Diff>;
   /** Commits in any branch, by words, author or changed text. */
   findCommits: Action<Repo & { text: string; where: FindWhere }, Commit[]>;
   blame: Action<Repo & { path: string }, Blame>;
@@ -267,8 +281,11 @@ export interface Api {
   myWork: Action<Repo & { since: string }, WorkItem[]>;
   commitPlaces: Action<Repo & { oid: string }, Places>;
   commitDetail: Action<Repo & { oid: string }, CommitDetail>;
-  commitDiff: Action<Repo & { oid: string; path: string; from?: string }, Diff>;
-  stashDiff: Action<OnStash, Diff>;
+  commitDiff: Action<Repo & { oid: string; path: string; from?: string; how?: DiffHow }, Diff>;
+  stashDiff: Action<OnStash & { how?: DiffHow }, Diff>;
+  /** Where a branch was before, or with null where the user was, on any branch. */
+  past: Action<Repo & { branch: string | null }, PastSpot[]>;
+  commitHelp: Action<Repo, CommitHelp>;
 
   /** Ends what is waiting for a remote in this repo. False when nothing was. */
   stopAction: Action<Repo, boolean>;
@@ -302,7 +319,8 @@ export interface Api {
   commit: Action<Repo & { paths: string[]; message: string; parts?: Record<string, string[]> }, Status<'committed'>>;
   fixLastCommit: Action<Repo & { oid: string; paths: string[]; message: string; parts?: Record<string, string[]> }, Status<'fixed'>>;
   deleteBranches: Action<Repo & { branches: string[] }, CleanupResult>;
-  undo: Asking<Repo, { status: 'undone'; branches: string[] }>;
+  /** `confirmed` is for when the user already said yes to this one. */
+  undo: Asking<Repo & { confirmed?: boolean }, { status: 'undone'; branches: string[] }>;
   /** Without `paths`, everything. */
   stashSave: Action<Repo & { message?: string; paths?: string[] }, Status<'stashed'>>;
   stashApply: Action<OnStash, Status<'restored'>>;
@@ -318,7 +336,12 @@ export interface Api {
   releaseNotes: Action<Repo & { from: string; into: string }, { text: string }>;
   suggestFix: Action<Repo & { path: string }, FixSuggestion>;
   applyFix: Action<Repo & { path: string; stamp: string; texts: string[] }, MarkResult>;
-  bringCommit: Asking<Repo & { oid: string; branch: string }, BringResult>;
+  /** Copies commits to another branch, all of them or none. */
+  bringCommits: Asking<Repo & { oids: string[]; branch: string }, BringResult>;
+  /** Does what `bringCommits` or `revertCommit` found a conflict in, in the files themselves. */
+  startHere: Action<Repo & { what: 'bring' | 'revert'; oids: string[]; branch: string; stashFirst?: boolean }, StartedHere>;
+  /** Settles a conflicted file with one of its two versions. */
+  keepSide: Asking<Repo & { path: string; side: ConflictSide }, MarkResult>;
 
   runSequence: Asking<Repo & { steps: Step[]; skipFetch?: boolean }, Run>;
   resolve: Action<Repo & { stashFirst?: boolean }, Run>;

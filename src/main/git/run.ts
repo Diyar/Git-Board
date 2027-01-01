@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { explainRemote } from './problems';
 import type { ActivityEntry } from '../../shared/types';
 
 interface GitProblem { code?: string; exitCode?: number | null; stdout?: string; stderr?: string }
@@ -79,9 +80,10 @@ const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false,
         for (const fn of listeners) fn(done);
       }
       if (ok) return resolve({ stdout, stderr, exitCode });
-      const code = entry.stopped ? 'STOPPED' : spawnError?.code === 'ENOENT' ? 'NO_GIT' : /Unable to create '.*\.lock'/.test(stderr) ? 'LOCKED' : 'GIT';
+      const known = NETWORK.has(args[0]) && !entry.stopped && !spawnError ? explainRemote(stderr) : null;
+      const code = known ? known.code : entry.stopped ? 'STOPPED' : spawnError?.code === 'ENOENT' ? 'NO_GIT' : /Unable to create '.*\.lock'/.test(stderr) ? 'LOCKED' : 'GIT';
       const text = code === 'LOCKED'
-        ? 'Another program is using this repo right now (a lock file is present). Wait for it to finish, then try again.' : message;
+        ? 'Another program is using this repo right now (a lock file is present). Wait for it to finish, then try again.' : known?.message ?? message;
       reject(new GitError(text, { code, exitCode, stdout, stderr }));
     };
     let done = false;

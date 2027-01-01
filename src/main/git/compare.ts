@@ -1,8 +1,8 @@
 import { git, fail } from './run';
-import { asDiff, listCommits, parseNames, readRefs } from './read';
+import { asDiff, asked, listCommits, parseNames, readRefs } from './read';
 import { withScratch } from './forecast';
 import { imagesOf } from './images';
-import type { Comparison, Diff } from '../../shared/types';
+import type { Comparison, Diff, DiffHow } from '../../shared/types';
 
 const quiet = { quiet: true };
 const LIMIT = 200;
@@ -34,12 +34,12 @@ export const compare = async (repo: string, from: string, into: string): Promise
   const [count, missing] = counts.stdout.trim().split(/\s+/).map(Number);
   return { commits, count, missing, ...files };
 };
-export const compareDiff = async (repo: string, from: string, into: string, file: string, was?: string): Promise<Diff> => {
+export const compareDiff = async (repo: string, from: string, into: string, file: string, was?: string, how?: DiffHow): Promise<Diff> => {
   const [a, b] = await tips(repo, from, into);
   const images = await imagesOf(repo, file, { before: b, after: a, from: was });
   return withScratch(repo, async (env) => {
     const { tree } = await mergedTree(repo, a, b, env);
-    const diff = asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '-M', b, tree, '--', ...[file, was].filter((p) => p !== undefined)], { ...quiet, env })).stdout);
+    const diff = asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '-M', ...asked(how), b, tree, '--', ...[file, was].filter((p) => p !== undefined)], { ...quiet, env })).stdout);
     return { ...diff, ...(images && { images }) };
   });
 };

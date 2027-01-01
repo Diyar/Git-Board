@@ -7,7 +7,12 @@ import * as sequence from './git/sequence';
 import { history } from './git/history';
 import { forecast } from './git/forecast';
 import { places, bring } from './git/places';
-import { snapshot, entryFor, problemWith, undo, type UndoEntry } from './git/undo';
+import { startHere } from './git/start-here';
+import { keepSide } from './git/keep-side';
+import { pastOf } from './git/past';
+import { commitHelp } from './git/commit-help';
+import { checkOutRequest } from './git/request-branch';
+import { snapshot, entryFor, loadUndos, problemWith, saveUndos, undo } from './git/undo';
 import { compare, compareDiff } from './git/compare';
 import { pushPreview } from './git/push-preview';
 import { fileHistory, listFiles } from './git/file-history';
@@ -24,7 +29,7 @@ import { addWorktree, findWorktree, removeWorktree, worktrees } from './git/work
 import { blame } from './git/blame';
 import { findCommits } from './git/find';
 import { commitUrl, pullRequestUrl } from './pull-request';
-import { isKnownHost, loginFor, pullRequests, type Request } from './hosts';
+import { isKnownHost, loginFor, pullRequests, requestRef, type Request } from './hosts';
 import { discover } from './discover';
 import { noUpdates, RELEASES, type Updates } from './update';
 import { PROVIDERS } from './ai/providers';
@@ -47,7 +52,7 @@ export interface Dialogs {
   copyText(text: string): void;
   notify(title: string, body: string): void;
 }
-interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates; request?: Request }
+interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates; request?: Request; /** Where to keep what can be undone. Without it, that is forgotten when the app closes. */ undoFile?: string }
 
 const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
@@ -56,7 +61,7 @@ const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
  * Every action the window may ask for, by name. Returns `call(name, args)`, which never throws:
  * it answers { ok, value } or { ok: false, error }. A value with `confirm` means nothing was done yet.
  */
-const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates, request }: Parts) => {
+const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates, request, undoFile }: Parts) => {
   const target = (id: string): Target => { const r = config.repo(id); return { path: r.path, remote: r.remote }; };
   const busyRepos = new Set<string>();
   const act = <T>(id: string, action: (repo: Target) => Promise<T>) => enqueue(config.repo(id).path, async () => {
@@ -64,21 +69,22 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     busyRepos.add(repoPath);
     try { return await action(target(id)); } finally { busyRepos.delete(repoPath); }
   });
-  /** What can be undone per repo, newest last. Kept until the app closes. */
-  const undos = new Map<string, UndoEntry[]>();
+  /** What can be undone per repo, newest last. */
+  const undos = loadUndos(undoFile);
+  const keepUndos = () => { for (const id of undos.keys()) if (!config.data.repos[id]) undos.delete(id); saveUndos(undoFile, undos); };
   /** Like `act`, and remembers where the branches were, also when the action fails halfway. */
   const undoable = <T>(id: string, label: string, action: (repo: Target) => Promise<T>, keepFiles = false) => act(id, async (r) => {
     const before = await snapshot(r.path);
     try { return await action(r); } finally {
       const entry = await entryFor(r.path, label, before, keepFiles);
-      if (entry) undos.set(id, [...(undos.get(id) ?? []), entry].slice(-20));
+      if (entry) { undos.set(id, [...(undos.get(id) ?? []), entry].slice(-20)); keepUndos(); }
     }
   });
   /** The newest entry that still fits. When it no longer does, neither do the older ones. */
   const lastUndo = async (id: string) => {
     const entry = undos.get(id)?.at(-1);
     if (!entry) return null;
-    if (await problemWith(config.repo(id).path, entry)) { if (undos.get(id)?.at(-1) === entry) undos.delete(id); return null; }
+    if (await problemWith(config.repo(id).path, entry)) { if (undos.get(id)?.at(-1) === entry) { undos.delete(id); keepUndos(); } return null; }
     return entry;
   };
   const confirm = (title: string, message: string, action: string): Confirm => ({ confirm: { title, message, action } });
@@ -94,7 +100,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
   const showUndo = async (id: string) => {
     if (busyRepos.has(config.repo(id).path)) return null; // an action is moving branches right now
     const entry = await lastUndo(id);
-    return entry && { label: entry.label, branches: entry.changes.map((c) => c.name), keepsFiles: entry.keepFiles };
+    return entry && { label: entry.label, branches: entry.changes.map((c) => c.name), keepsFiles: entry.keepFiles, at: entry.at };
   };
   const unfinished = (id: string) => config.data.runs[id] && UNFINISHED.has(config.data.runs[id].status);
   const activeRun = (id: string) => config.data.runs[id] ?? fail('NO_RUN', 'There is no unfinished sequence in this repo.');
@@ -155,6 +161,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     addWorkspace: ({ name }) => config.addWorkspace(name),
     renameWorkspace: ({ workspaceId, name }) => config.renameWorkspace(workspaceId, name),
     removeWorkspace: ({ workspaceId }) => config.removeWorkspace(workspaceId),
+    moveWorkspace: ({ workspaceId, by }) => config.moveWorkspace(workspaceId, by),
     selectWorkspace: ({ workspaceId }) => config.selectWorkspace(workspaceId),
     setPrefs: ({ prefs: { editorProgram: _chosenElsewhere, ...prefs } }) => { config.setPrefs(prefs); onPrefs(config.data.prefs); },
     getInfo: async () => ({ version, git: (await git('.', ['--version'], { quiet: true })).stdout.replace('git version', '').trim(), settingsFile: config.file }),
@@ -239,6 +246,11 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       } catch (e) { return { status: 'problem', message: messageOf(e) }; }
     },
     showPullRequest: async ({ repoId, number }) => { await dialogs.openLink((listed.get(repoId)?.find((p) => p.number === number) ?? fail('NO_PAGE', 'That pull request is no longer open.')).url); },
+    checkOutRequest: async ({ repoId, number, stashFirst }) => {
+      const found = listed.get(repoId)?.find((p) => p.number === number) ?? fail('NO_PAGE', 'That pull request is no longer open.');
+      const ref = requestRef(await addressOf(target(repoId)), found.number);
+      return undoable(repoId, 'Check out pull request', (r) => checkOutRequest(r, { number: found.number, branch: found.branch, ref }, { stashFirst }));
+    },
     openCommit: async ({ repoId, oid }) => {
       const repo = target(repoId);
       const page = commitUrl(await addressOf(repo), checkOid(oid)) ?? fail('NO_HOST', 'Git Board knows the commit pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.');
@@ -272,13 +284,13 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       const previews = await Promise.all(repo.sequences.map((s) => sequence.preview(repo.path, s.steps)));
       return { ...state, previews, run: config.data.runs[repoId] ?? null, undo: await showUndo(repoId) };
     },
-    fileDiff: async ({ repoId, path: file }) => { const p = config.repo(repoId).path; return read.fileDiff(p, await findChange(p, file)); },
+    fileDiff: async ({ repoId, path: file, how }) => { const p = config.repo(repoId).path; return read.fileDiff(p, await findChange(p, file), how); },
     log: ({ repoId, ref, skip, notIn, search }) => read.log(config.repo(repoId).path, ref, { skip, notIn, search }),
     history: ({ repoId, ref, side, skip, search, filter }) => history(config.repo(repoId).path, ref, { side, skip, search, filter }),
     tags: ({ repoId }) => readTags(config.repo(repoId).path),
     tagsOnRemote: ({ repoId }) => tagsOnRemote(target(repoId)),
     compare: ({ repoId, from, into }) => compare(config.repo(repoId).path, from, into),
-    compareDiff: ({ repoId, from, into, path: file, was }) => compareDiff(config.repo(repoId).path, from, into, file, was),
+    compareDiff: ({ repoId, from, into, path: file, was, how }) => compareDiff(config.repo(repoId).path, from, into, file, was, how),
     findCommits: ({ repoId, text, where }) => findCommits(config.repo(repoId).path, text, where),
     blame: ({ repoId, path: file }) => blame(config.repo(repoId).path, file),
     worktrees: ({ repoId }) => worktrees(target(repoId)),
@@ -293,8 +305,10 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     forecast: ({ repoId }) => { const r = config.repo(repoId); return Promise.all(r.sequences.map((s) => forecast(r.path, s.steps))); },
     commitPlaces: ({ repoId, oid }) => places(target(repoId), checkOid(oid)),
     commitDetail: ({ repoId, oid }) => read.commitDetail(config.repo(repoId).path, checkOid(oid)),
-    commitDiff: ({ repoId, oid, path: file, from }) => read.commitDiff(config.repo(repoId).path, checkOid(oid), file, from),
-    stashDiff: ({ repoId, oid }) => read.stashDiff(config.repo(repoId).path, { oid: checkOid(oid) }),
+    commitDiff: ({ repoId, oid, path: file, from, how }) => read.commitDiff(config.repo(repoId).path, checkOid(oid), file, from, how),
+    stashDiff: ({ repoId, oid, how }) => read.stashDiff(config.repo(repoId).path, { oid: checkOid(oid) }, how),
+    past: ({ repoId, branch }) => pastOf(config.repo(repoId).path, branch),
+    commitHelp: ({ repoId }) => commitHelp(config.repo(repoId).path),
 
     // Everyday actions
     stopAction: ({ repoId }) => stop(config.repo(repoId).path),
@@ -374,6 +388,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       return act(repoId, async (r) => {
         const done = await undo(r, entry);
         undos.set(repoId, (undos.get(repoId) ?? []).filter((e) => e !== entry));
+        keepUndos();
         const run = config.data.runs[repoId];
         if (run) { const changed = run.changed.filter((n) => !names.includes(n)); config.setRun(repoId, changed.length ? { ...run, changed } : null); }
         return done;
@@ -417,11 +432,20 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       return sequence.markResolved(r, [file]);
     }),
 
-    bringCommit: ({ repoId, oid, branch, confirmed }) => {
-      checkOid(oid);
-      if (!confirmed && protectedIn(repoId, [branch]).length) return confirm('Change a protected branch?', `This adds the commit to “${branch}” in ${config.repo(repoId).name}. Nothing is pushed.`, 'Bring it here');
-      return undoable(repoId, 'Bring commit', (r) => bring(r, oid, branch));
+    bringCommits: ({ repoId, oids, branch, confirmed }) => {
+      oids.forEach(checkOid);
+      if (!confirmed && protectedIn(repoId, [branch]).length) return confirm('Change a protected branch?', `This adds ${oids.length > 1 ? `${oids.length} commits` : 'the commit'} to “${branch}” in ${config.repo(repoId).name}. Nothing is pushed.`, 'Bring it here');
+      return undoable(repoId, oids.length > 1 ? 'Bring commits' : 'Bring commit', (r) => bring(r, oids, branch));
     },
+    startHere: ({ repoId, what, oids, branch, stashFirst }) => {
+      oids.forEach(checkOid);
+      if (unfinished(repoId)) fail('UNFINISHED', 'A merge is still unfinished in this repo. Finish or stop it first.');
+      return undoable(repoId, what === 'revert' ? 'Revert' : 'Bring commits', (r) => startHere(r, what === 'revert' ? 'revert' : 'bring', oids, branch, { stashFirst }));
+    },
+    keepSide: ({ repoId, path: file, side, confirmed }) => confirmed ? act(repoId, async (r) => {
+      if ((await findChange(r.path, file)).kind !== 'conflict') fail('NO_FILE', 'That file has no conflict any more.');
+      return keepSide(r, file, side);
+    }) : confirm('Use one version of the whole file?', `“${file}” becomes exactly ${side === 'ours' ? 'the version that was here' : 'the version coming in'}, and is marked resolved. Everything the other version changed in it is left out, and so is what you changed in it since.`, 'Use this version'),
 
     // Merging
     runSequence: ({ repoId, steps, skipFetch, confirmed }) => {

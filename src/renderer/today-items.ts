@@ -13,6 +13,8 @@ export interface TodayItem {
   branches?: string[];
   /** Of a pull request. */
   number?: number;
+  /** A pull request that waits for the user's review. */
+  forMe?: true;
 }
 interface Context { sequences?: Pick<Sequence, 'name'>[]; forecast?: StepForecast[][]; requests?: PullRequest[]; now?: Date }
 
@@ -55,7 +57,7 @@ export const todayItems = (state: RepoState, { sequences = [], forecast = [], re
   const ahead = linked.filter((b) => b.ahead && !b.behind).map((b) => b.name);
   if (behind.length) items.push({ kind: 'pull', tone: 'waiting', branches: behind, text: `New commits to pull: ${names(behind)}.` });
   if (ahead.length) items.push({ kind: 'push', tone: 'done', branches: ahead, text: `Not pushed yet: ${names(ahead)}.` });
-  for (const p of requests) { const { tone, text } = p.forMe ? { tone: 'waiting' as const, text: 'Waiting for your review' } : requestText(p); items.push({ kind: 'request', tone, number: p.number, text: `#${p.number} ${p.title}: ${text}.` }); }
+  for (const p of requests) { const { tone, text } = p.forMe ? { tone: 'waiting' as const, text: 'Waiting for your review' } : requestText(p); items.push({ kind: 'request', tone, number: p.number, ...(p.forMe && { forMe: true as const }), text: `#${p.number} ${p.title}: ${text}.` }); }
   if (state.changes.length && !unfinished) items.push({ kind: 'changes', tone: 'clear', tab: 'changes', text: `${plural(state.changes.length, 'uncommitted file')}${state.head.branch ? ` on ${state.head.branch}` : ''}.` });
   const old = state.stashes.filter((s) => now.getTime() - new Date(s.date).getTime() > WEEK).length;
   if (old) items.push({ kind: 'stashes', tone: 'clear', tab: 'stashes', text: `${plural(old, 'stash', 'stashes')} older than a week.` });

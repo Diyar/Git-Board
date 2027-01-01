@@ -1,10 +1,16 @@
 import { h, button, type Child } from './ui.js';
 import { highlight } from './highlight.js';
 import { unitsOf } from './parts.js';
-import type { Diff, Images } from '../shared/types.js';
+import type { Diff, DiffHow, Images } from '../shared/types.js';
 
 /** Two columns or one. The settings fill this in and keep what is chosen here. */
 export const diffLook = { sideBySide: false, save: (_sideBySide: boolean): unknown => undefined };
+/** Applies to every diff until the app closes, so spaces are never hidden without the user having just asked for it. */
+const how: DiffHow = {};
+/** Diffs that were read again in another way, by the one they replace. */
+const others = new WeakMap<Diff, Map<string, Diff | Promise<Diff>>>();
+/** Reads the same diff in another way. */
+export type ReadAgain = (how: DiffHow) => Promise<Diff>;
 
 /** Lets the user choose parts of a diff, each a whole block or one changed line. */
 export interface PartPicker { isOn: (id: string) => boolean; toggle: (ids: string[]) => void }
@@ -45,10 +51,26 @@ const pictures = ({ before, after }: Images) => h('div', { class: 'pictures' }, 
   h('figcaption', {}, name), src ? h('img', { src, alt: `The picture ${name.toLowerCase()} this change` }) : h('p', { class: 'empty' }, name === 'Before' ? 'Not there yet' : 'Not there any more'))));
 
 /** Shows what changed in a file. `path` decides how the code is coloured. */
-export const diffView = (diff: Diff | null, { path, picker }: { path?: string; picker?: PartPicker } = {}): HTMLElement => {
-  if (!diff) return h('p', { class: 'empty' }, 'Loading');
+export const diffView = (plain: Diff | null, options: { path?: string; picker?: PartPicker; again?: ReadAgain } = {}): HTMLElement => {
+  const { path, picker, again } = options;
+  if (!plain) return h('p', { class: 'empty' }, 'Loading');
+  const changed = !!again && !!plain.text.trim() && !!(how.noSpace || how.more);
+  const key = JSON.stringify([!!how.noSpace, !!how.more]);
+  const known = others.get(plain) ?? new Map<string, Diff | Promise<Diff>>();
+  let diff = plain;
+  if (changed) {
+    const found = known.get(key);
+    if (found && !(found instanceof Promise)) diff = found;
+    else {
+      const place = h('p', { class: 'empty' }, 'Loading');
+      const reading = found ?? again({ ...how }).catch((): Diff => ({ text: '' }));
+      others.set(plain, known.set(key, reading));
+      reading.then((d) => { known.set(key, d); if (place.isConnected) place.replaceWith(diffView(plain, options)); });
+      return place;
+    }
+  }
   const isPicture = !!diff.images;
-  if (!diff.text.trim() && !isPicture) return h('p', { class: 'empty' }, 'No text changes to show.');
+  if (!diff.text.trim() && !isPicture && !changed) return h('p', { class: 'empty' }, 'No text changes to show.');
   const lines = isPicture && !diff.text.includes('\n@@') ? [] : linesOf(diff, !!picker);
   const code = (l: Line): Child => (l.kind === 'hunk' || !path ? l.text || ' ' : [l.text[0] ?? ' ', highlight(l.text.slice(1), path).map(([text, kind]) => (kind ? h('span', { class: `code-${kind}` }, text) : text))]);
   const line = (l: Line | null, withBox = true) => {
@@ -71,6 +93,9 @@ export const diffView = (diff: Diff | null, { path, picker }: { path?: string; p
     both.setAttribute('aria-pressed', String(diffLook.sideBySide));
     box.querySelector('.diff')?.replaceWith(body());
   }, { class: 'quiet', 'aria-pressed': String(diffLook.sideBySide), 'data-key': 'side-by-side' });
-  const box: HTMLElement = h('div', { class: 'diff-box' }, diff.images && pictures(diff.images), lines.length > 0 && [h('div', { class: 'row diff-tools' }, both), body()]);
+  const look = (field: keyof DiffHow, label: string, title: string) => again && button(label, () => { how[field] = !how[field]; box.replaceWith(diffView(plain, options)); }, { class: 'quiet', 'aria-pressed': String(!!how[field]), title, 'data-key': `diff-${field}` });
+  const note = !changed ? (picker && plain.blocks ? 'Tick the parts or lines to commit' : null) : !diff.text.trim() ? 'Only spaces changed.' : how.noSpace && picker ? 'Changes in spaces are hidden, but still committed.' : picker && plain.blocks ? 'To tick parts, turn More lines off.' : null;
+  const box: HTMLElement = h('div', { class: 'diff-box' }, diff.images && pictures(diff.images), (lines.length > 0 || changed) && [
+    h('div', { class: 'row diff-tools' }, note && h('span', { class: 'soft grow' }, note), look('noSpace', 'Hide spaces', 'Leave out changes in spaces and tabs'), look('more', 'More lines', 'Show 25 lines around each change'), both), diff.text.trim() && body()]);
   return box;
 };

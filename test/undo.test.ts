@@ -22,7 +22,8 @@ test('undoing a commit brings its files back as uncommitted changes, beside othe
   const { repo } = makeRemoteSetup(); const b = await board(repo); const before = tip(repo, 'main');
   write(repo, 'a', '1'); write(repo, 'base.txt', 'edited\n'); write(repo, 'other', 'mine');
   await b.ok('commit', { repoId: b.repoId, paths: ['a', 'base.txt'], message: 'A' });
-  assert.deepEqual(await b.offered(), { label: 'Commit', branches: ['main'], keepsFiles: true });
+  const { at, ...offered } = (await b.offered())!;
+  assert.deepEqual(offered, { label: 'Commit', branches: ['main'], keepsFiles: true }); assert.ok(Math.abs(Date.now() - at) < 60_000);
   await b.undo();
   assert.equal(tip(repo, 'main'), before);
   assert.deepEqual([read(repo, 'a'), read(repo, 'base.txt'), read(repo, 'other')], ['1', 'edited\n', 'mine']);

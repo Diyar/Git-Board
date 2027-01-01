@@ -10,34 +10,40 @@ const stateOf = (id: string): RepoView | null => { const s = store.repos[id]; re
 /** The branch work usually ends up in: the remote's default one, or a protected one. */
 export const mainBranch = (id: string, state: RepoView) => {
   const { remote, protected: kept } = store.config.repos[id];
-  return (remote && state.defaultBranches[remote]) || kept[0] || state.branches[0]?.name;
+  return (remote && state.defaultBranches[remote]) || kept[0] || (state.branches.find((b) => ['main', 'master'].includes(b.name)) ?? state.branches[0])?.name;
 };
 
+/** What one repo adds to release notes. */
+export interface NotesPart { id: string; from: string; into: string; c: Comparison }
+const plainNotes = ({ c }: NotesPart) => [...new Set(c.commits.filter((x) => x.parents.length < 2).map((x) => x.subject))].map((s) => `- ${s}`).join('\n');
+/** One text from several repos, each under its name. */
+const joinNotes = (parts: NotesPart[], texts: string[]) => (parts.length === 1 ? texts[0] : parts.flatMap((p, i) => (texts[i].trim() ? [`## ${store.config.repos[p.id].name}\n\n${texts[i].trim()}`] : [])).join('\n\n'));
 /** A list of what is new, to edit and copy. The AI can rewrite it for the people who use the software. */
-const releaseNotes = async (id: string, from: string, into: string, c: Comparison) => {
-  const subjects = [...new Set(c.commits.filter((x) => x.parents.length < 2).map((x) => x.subject))];
-  const text = h('textarea', { rows: 14, 'aria-label': 'Release notes', dir: 'auto', value: subjects.map((s) => `- ${s}`).join('\n') });
-  const state = h('span', { class: 'soft grow', role: 'status' }, c.count > c.commits.length ? `From the newest ${c.commits.length} commits` : '');
+export const releaseNotes = async (parts: NotesPart[]) => {
+  const text = h('textarea', { rows: 14, 'aria-label': 'Release notes', dir: 'auto', value: joinNotes(parts, parts.map(plainNotes)) });
+  const cut = parts.filter(({ c }) => c.count > c.commits.length);
+  const stop = () => { for (const p of parts) api('stopAi', { repoId: p.id }); };
+  const state = h('span', { class: 'soft grow', role: 'status' }, cut.length ? `From the newest ${cut[0].c.commits.length} commits${parts.length > 1 ? ` of ${cut.map((p) => store.config.repos[p.id].name).join(', ')}` : ''}` : '');
   let asking = false;
   const write = button('Write with AI', async () => {
     if (store.ai.provider === 'none') { state.textContent = 'Choose an AI provider under Settings, AI first.'; return; }
-    if (asking) { api('stopAi', { repoId: id }); return; }
+    if (asking) { stop(); return; }
     asking = true; write.textContent = 'Stop AI'; state.textContent = 'Writing';
-    try { text.value = (await api('releaseNotes', { repoId: id, from, into })).text; state.textContent = 'Check it before you share it.'; } catch (e) { state.textContent = asError(e).message; }
+    try { text.value = joinNotes(parts, (await Promise.all(parts.map((p) => api('releaseNotes', { repoId: p.id, from: p.from, into: p.into })))).map((x) => x.text)); state.textContent = 'Check it before you share it.'; } catch (e) { stop(); state.textContent = asError(e).message; }
     asking = false; write.textContent = 'Write with AI';
   }, { class: 'i-ai', title: 'Sends the commit messages, not the code' });
   await openDialog({ title: 'Release notes', cancel: 'Close', wide: true, body: [text, h('div', { class: 'row' }, write, state, button('Copy', async () => { await report(api('copyText', { text: text.value })); toast('Copied.'); }, { class: 'i-copy' }))] });
-  if (asking) api('stopAi', { repoId: id });
+  if (asking) stop();
 };
 
 /** What one branch has that another doesn't: commits, and the files that merging would change. */
-export const compareBranches = async (id: string, from?: string) => {
+export const compareBranches = async (id: string, from?: string, into?: string) => {
   const state = stateOf(id);
   if (!state) return;
   const first = from ?? `refs/heads/${state.head.branch ?? state.branches[0]?.name}`;
   const target = `refs/heads/${mainBranch(id, state)}`;
   const all = [...state.branches, ...state.remoteBranches].map((b) => b.ref);
-  const other = [target, ...all].find((r) => r !== first && all.includes(r));
+  const other = [into, target, ...all].find((r): r is string => !!r && r !== first && all.includes(r));
   if (!all.includes(first) || !other) { toast('There is only one branch here, so there is nothing to compare.', 'error'); return; }
   let turn = 0;
   let showing: 'commits' | 'files' = 'commits';
@@ -51,7 +57,8 @@ export const compareBranches = async (id: string, from?: string) => {
       if (place.childNodes.length) { place.replaceChildren(); open.setAttribute('aria-expanded', 'false'); return; }
       open.setAttribute('aria-expanded', 'true');
       place.replaceChildren(diffView(null));
-      try { place.replaceChildren(diffView(await api('compareDiff', { repoId: id, from: ref, into, path: f.path, was: f.from }), { path: f.path })); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
+      const args = { repoId: id, from: ref, into, path: f.path, was: f.from };
+      try { place.replaceChildren(diffView(await api('compareDiff', args), { path: f.path, again: (how) => api('compareDiff', { ...args, how }) })); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
     }, { class: 'file', 'aria-expanded': 'false' });
     return h('li', {}, open, place);
   }));
@@ -59,7 +66,7 @@ export const compareBranches = async (id: string, from?: string) => {
     const names = [a, b].map((s) => s.selectedOptions[0].text);
     const tab = (key: typeof showing, label: string) => button(label, () => { showing = key; draw(c); }, { role: 'tab', 'aria-selected': String(showing === key) });
     result.replaceChildren(
-      !c.count ? h('p', { class: 'notice done' }, `${names[1]} already has every commit of ${names[0]}.`) : h('div', { class: 'tabs small', role: 'tablist' }, tab('commits', `Commits (${c.count})`), tab('files', `Files (${c.files.length})`), h('span', { class: 'grow' }), button('Release notes', () => releaseNotes(id, a.value, b.value, c), { class: 'quiet' })),
+      !c.count ? h('p', { class: 'notice done' }, `${names[1]} already has every commit of ${names[0]}.`) : h('div', { class: 'tabs small', role: 'tablist' }, tab('commits', `Commits (${c.count})`), tab('files', `Files (${c.files.length})`), h('span', { class: 'grow' }), button('Release notes', () => releaseNotes([{ id, from: a.value, into: b.value, c }]), { class: 'quiet' })),
       ...(c.conflicts.length ? [h('p', { class: 'notice stuck' }, `Merging would conflict in ${plural(c.conflicts.length, 'file')}: ${c.conflicts.slice(0, 6).join(', ')}${c.conflicts.length > 6 ? ` and ${c.conflicts.length - 6} more` : ''}.`)] : []),
       ...(!c.count ? [] : showing === 'files' ? [c.files.length ? files(c) : h('p', { class: 'empty' }, `No file would change. ${names[1]} has the same changes in other commits.`)]
         : [h('ul', { class: 'commits' }, c.commits.map((x) => h('li', {}, h('div', { class: `commit-row${x.parents.length > 1 ? ' merge' : ''}`, title: x.oid }, h('span', { class: 'subject', dir: 'auto' }, x.subject), h('span', { class: 'soft' }, `${x.author}, ${ago(x.date)}`)))),

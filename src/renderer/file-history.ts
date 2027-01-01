@@ -15,7 +15,8 @@ export const showFileHistory = async (id: string, path: string) => {
       open.setAttribute('aria-expanded', String(!shown));
       if (shown) { place.replaceChildren(); return; }
       place.replaceChildren(diffView(null));
-      try { place.replaceChildren(diffView(await api('commitDiff', { repoId: id, oid: c.oid, path: c.path, from: c.from }), { path: c.path })); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
+      const args = { repoId: id, oid: c.oid, path: c.path, from: c.from };
+      try { place.replaceChildren(diffView(await api('commitDiff', args), { path: c.path, again: (how) => api('commitDiff', { ...args, how }) })); } catch (e) { place.replaceChildren(h('p', { class: 'field-error' }, asError(e).message)); }
     }, { class: 'commit-row', title: c.oid, 'aria-expanded': 'false' });
     return h('li', {}, open, place);
   };

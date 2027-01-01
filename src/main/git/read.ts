@@ -3,7 +3,7 @@ import path from 'node:path';
 import { git, GitError } from './run';
 import { splitBlocks } from './blocks';
 import { imagesOf } from './images';
-import type { Branch, Change, ChangeKind, Commit, CommitDetail, CommitFile, Diff, Head, Operation, Ref, RemoteBranch, RepoRead, RepoUnusable, Stash } from '../../shared/types';
+import type { Branch, Change, ChangeKind, Commit, CommitDetail, CommitFile, Diff, DiffHow, Head, Operation, Ref, RemoteBranch, RepoRead, RepoUnusable, Stash } from '../../shared/types';
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 const MAX_DIFF = 400_000;
@@ -89,20 +89,22 @@ const readRepo = async (repo: string): Promise<RepoRead | RepoUnusable> => {
 const asDiff = (text: string): Diff => ({ text: text.slice(0, MAX_DIFF), truncated: text.length > MAX_DIFF });
 /** Fixed options, so the user's own diff settings can't change what is read back as a patch. */
 const PLAIN = ['--no-ext-diff', '--no-textconv', '--no-color', '-U3', '--src-prefix=a/', '--dst-prefix=b/'];
+/** What the user asked to see differently. Parts of a file are only chosen from the plain diff. */
+const asked = ({ noSpace, more }: DiffHow = {}) => [...(noSpace ? ['--ignore-all-space'] : []), ...(more ? ['--unified=25'] : [])];
 /** The whole diff of an edited file, for committing parts of it. */
 const plainDiff = async (repo: string, file: string) => (await git(repo, ['--literal-pathspecs', 'diff', ...PLAIN, 'HEAD', '--', file], quiet)).stdout;
-const fileDiff = async (repo: string, change: Change): Promise<Diff> => {
-  const [diff, images] = await Promise.all([textDiff(repo, change), imagesOf(repo, change.path, { before: 'HEAD', from: change.from })]);
+const fileDiff = async (repo: string, change: Change, how?: DiffHow): Promise<Diff> => {
+  const [diff, images] = await Promise.all([textDiff(repo, change, how), imagesOf(repo, change.path, { before: 'HEAD', from: change.from })]);
   return { ...diff, ...(images && { images }) };
 };
-const textDiff = async (repo: string, change: Change): Promise<Diff> => {
+const textDiff = async (repo: string, change: Change, how?: DiffHow): Promise<Diff> => {
   if (change.untracked) {
     const r = await git(repo, ['diff', '--no-index', '--no-ext-diff', '--', '/dev/null', change.path], { ...quiet, okCodes: [0, 1] });
     return asDiff(r.stdout);
   }
-  if (change.kind === 'conflict') return asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '--', change.path], quiet)).stdout);
+  if (change.kind === 'conflict') return asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', ...asked(how), '--', change.path], quiet)).stdout);
   const born = await git(repo, ['rev-parse', '-q', '--verify', 'HEAD'], { ...quiet, okCodes: [0, 1] });
-  if (change.kind === 'modified' && !change.from && !born.exitCode) {
+  if (change.kind === 'modified' && !change.from && !born.exitCode && !asked(how).length) {
     const text = await plainDiff(repo, change.path);
     const { blocks } = splitBlocks(text);
     // Text that isn't UTF-8 can't be written back unharmed, so it can only be committed whole.
@@ -111,7 +113,7 @@ const textDiff = async (repo: string, change: Change): Promise<Diff> => {
     return { ...asDiff(text), ...(divisible && { blocks: blocks.map((b) => b.id) }) };
   }
   const paths = [change.path, change.from].filter((p) => p !== undefined);
-  return asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '-M', born.exitCode ? EMPTY_TREE : 'HEAD', '--', ...paths], quiet)).stdout);
+  return asDiff((await git(repo, ['--literal-pathspecs', 'diff', '--no-ext-diff', '-M', ...asked(how), born.exitCode ? EMPTY_TREE : 'HEAD', '--', ...paths], quiet)).stdout);
 };
 
 const commitOf = async (repo: string, ref: string) =>
@@ -161,8 +163,8 @@ const commitDetail = async (repo: string, oid: string): Promise<CommitDetail> =>
   ]);
   return { message: body.stdout.trim(), files: parseNames(names.stdout) };
 };
-const commitDiff = async (repo: string, oid: string, file: string, from?: string): Promise<Diff> => {
-  const [text, images] = await Promise.all([git(repo, ['--literal-pathspecs', ...SHOW, '-M', oid, '--', ...[file, from].filter((p) => p !== undefined)], quiet), imagesOf(repo, file, { before: `${oid}^`, after: oid, from })]);
+const commitDiff = async (repo: string, oid: string, file: string, from?: string, how?: DiffHow): Promise<Diff> => {
+  const [text, images] = await Promise.all([git(repo, ['--literal-pathspecs', ...SHOW, '-M', ...asked(how), oid, '--', ...[file, from].filter((p) => p !== undefined)], quiet), imagesOf(repo, file, { before: `${oid}^`, after: oid, from })]);
   return { ...asDiff(text.stdout), ...(images && { images }) };
 };
 
@@ -173,7 +175,7 @@ const stashes = async (repo: string): Promise<Stash[]> => {
     return { index, oid, date, message: message.join(' ') };
   });
 };
-const stashDiff = async (repo: string, { oid }: { oid: string }) =>
-  asDiff((await git(repo, ['stash', 'show', '-p', '--include-untracked', '--no-ext-diff', oid], quiet)).stdout);
+const stashDiff = async (repo: string, { oid }: { oid: string }, how?: DiffHow) =>
+  asDiff((await git(repo, ['stash', 'show', '-p', '--include-untracked', '--no-ext-diff', ...asked(how), oid], quiet)).stdout);
 
-export { readRepo, readRefs, gitDirOf, readOperation, EMPTY_TREE, asDiff, parseNames, plainDiff, fileDiff, listCommits, commitOf, log, commitDetail, commitDiff, stashes, stashDiff };
+export { readRepo, readRefs, gitDirOf, readOperation, EMPTY_TREE, asDiff, asked, parseNames, plainDiff, fileDiff, listCommits, commitOf, log, commitDetail, commitDiff, stashes, stashDiff };

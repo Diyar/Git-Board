@@ -1,5 +1,5 @@
-import { h, button } from './ui.js';
-import { store, api, report, redraw, shownIds, tell } from './store.js';
+import { h, button, toast } from './ui.js';
+import { store, act, api, report, withStash, redraw, shownIds, tell } from './store.js';
 import { requestText } from './today-items.js';
 import { requestNews } from './news.js';
 
@@ -27,6 +27,12 @@ export const readPullRequests = async ({ now = false, ids = shownIds() }: { now?
 };
 export const requestsOf = (id: string) => { const r = store.requests[id]; return r?.status === 'ok' ? r.list : []; };
 export const showRequest = (id: string, number: number) => report(api('showPullRequest', { repoId: id, number }));
+
+/** Switches to the branch of a pull request, so it can be tried here. */
+export const checkOutRequest = async (id: string, number: number) => {
+  const r = await report(withStash((stashFirst) => act(id, 'Getting the pull request', 'checkOutRequest', { number, stashFirst })));
+  if (r) toast(r.diverged ? `Switched to ${r.branch}. It has commits of your own beside new ones on the remote, so it was not updated.` : `Switched to ${r.branch} in ${store.config.repos[id].name}.`);
+};
 
 /** Beside a branch: its open pull requests, coloured by whether they need something. */
 export const requestLinks = (id: string, branch: string) => requestsOf(id).filter((p) => p.branch === branch).slice(0, 3).map((p) => {

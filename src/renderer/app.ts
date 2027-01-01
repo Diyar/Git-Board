@@ -1,5 +1,5 @@
 import { h, button, os, openDialog, askText, ask, asError, toast, openMenu, replaceKeeping } from './ui.js';
-import { store, onChange, redrawAll, loadConfig, api, report, act, merge, describeRun, workspace, repoIds, shownIds, selectedIds, refresh, refreshAll, switchBranch, pulled, tell } from './store.js';
+import { store, freshUi, onChange, redrawAll, loadConfig, api, report, act, merge, describeRun, workspace, repoIds, shownIds, selectedIds, refresh, refreshAll, switchBranch, pulled, tell } from './store.js';
 import { column } from './column.js';
 import { showToday, todayView } from './today.js';
 import { commitTogether } from './joint-commit.js';
@@ -11,8 +11,10 @@ import { showUpdate } from './update.js';
 import { newOnRemote } from './news.js';
 import { tagForAll } from './tags.js';
 import { cloneRepos, copyAddresses, newRepo, showCloning } from './clone.js';
-import { inSelected, onBranch, skip, usable } from './selected.js';
-import { deleteInEach, mergeInEach, requestInEach, stashInEach } from './across.js';
+import { branchesOfSelected, inSelected, onBranch, onRemoteOf, skip, usable } from './selected.js';
+import { restoreInEach, undoInEach } from './back.js';
+import { packRepo, unpackView, type SavedView } from './saved.js';
+import { compareInEach, deleteInEach, mergeInEach, requestInEach, stashInEach } from './across.js';
 import { cleanUp } from './branch-tools.js';
 import { findEverywhere } from './find.js';
 import { readPullRequests } from './pull-requests.js';
@@ -73,16 +75,14 @@ const bulk = {
     return (await act(id, 'Pushing', 'push', { branch })) && `Pushed ${branch}`;
   }),
   switchTo: async () => {
-    const ids = selectedIds();
-    const count = new Map<string, number>();
-    for (const id of ids) for (const b of store.repos[id]?.branches ?? []) count.set(b.name, (count.get(b.name) ?? 0) + 1);
-    const names = [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const names = branchesOfSelected({ remote: true });
     if (!names.length) return;
-    const pick = h('select', {}, names.map(([n, c]) => h('option', { value: n }, c === ids.length ? n : `${n} (in ${c} of ${ids.length})`)));
-    if (!(await openDialog({ title: 'Switch selected repos', action: 'Switch', body: h('label', { class: 'field' }, 'Branch', pick) }))) return;
+    const pick = h('select', {}, names.map(({ name, label }) => h('option', { value: name }, label)));
+    if (!(await openDialog({ title: 'Switch selected repos', action: 'Switch', body: [h('label', { class: 'field' }, 'Branch', pick), h('p', { class: 'soft' }, 'Also lists branches that are only on the remote, as of the last fetch. Those are made here and follow the remote one.')] }))) return;
     await inSelected(`Switch to ${pick.value}`, async (id, s) => {
-      if (!usable(s).branches.some((b) => b.name === pick.value)) skip('Skipped: no such branch here.');
-      return (await switchBranch(id, pick.value)) && 'Switched';
+      if (usable(s).branches.some((b) => b.name === pick.value)) return (await switchBranch(id, pick.value)) && 'Switched';
+      const there = onRemoteOf(id, usable(s), pick.value) ?? skip('Skipped: no such branch here.');
+      return (await switchBranch(id, there.name, true)) && 'Got it from the remote and switched';
     });
   },
   newBranch: async () => {
@@ -126,13 +126,17 @@ const bulk = {
 /** What can be done in every ticked repo, apart from the buttons. */
 const moreForAll = (): Command[] => [
   { label: 'Create pull requests', run: requestInEach }, { label: 'Merge a branch into another', run: mergeInEach }, { label: 'Delete a branch', run: deleteInEach },
-  { label: 'Clean up branches', run: () => cleanUp(...selectedIds().filter((id) => store.repos[id]?.state === 'ok')) }, { label: 'Stash changes', run: stashInEach },
+  { label: 'Clean up branches', run: () => cleanUp(...selectedIds().filter((id) => store.repos[id]?.state === 'ok')) }, { label: 'Stash changes', run: stashInEach }, { label: 'Restore stashes', run: restoreInEach },
+  { label: 'Compare branches', run: compareInEach }, { label: 'Undo the last action', run: undoInEach },
 ];
 const workspaceMenu = (e: MouseEvent & { currentTarget: HTMLElement }) => {
   const ws = workspace();
+  const place = store.config.workspaces.findIndex((w) => w.id === ws?.id);
   openMenu(e.currentTarget, [
     { label: 'New workspace', run: addWorkspace },
     ws && { label: 'Rename workspace', run: async () => { const r = await askText({ title: 'Rename workspace', label: 'Name', value: ws.name, action: 'Rename' }); if (r) update('renameWorkspace', { workspaceId: ws.id, name: r.text }); } },
+    ws && store.config.workspaces.length > 1 && { label: 'Move up in the list', disabled: place === 0, run: () => update('moveWorkspace', { workspaceId: ws.id, by: -1 }) },
+    ws && store.config.workspaces.length > 1 && { label: 'Move down in the list', disabled: place === store.config.workspaces.length - 1, run: () => update('moveWorkspace', { workspaceId: ws.id, by: 1 }) },
     ws && { label: 'Copy repo addresses', disabled: !ws.repoIds.length, run: copyAddresses },
     ws && { label: 'Delete workspace', danger: true, run: async () => {
       if (await ask({ title: `Delete the workspace “${ws.name}”?`, danger: true, action: 'Delete workspace', message: 'Your repos on disk are not touched. Sequences saved for repos that are in no other workspace are deleted.' })) update('removeWorkspace', { workspaceId: ws.id });
@@ -141,7 +145,7 @@ const workspaceMenu = (e: MouseEvent & { currentTarget: HTMLElement }) => {
 };
 
 const showSettings = async () => { await openSettings(); readPullRequests(); };
-const openWorkspace = (id: string) => { store.today = false; store.unselected.clear(); return update('selectWorkspace', { workspaceId: id }); };
+const openWorkspace = (id: string) => { store.today = false; return update('selectWorkspace', { workspaceId: id }); };
 const search = () => {
   const chosen = selectedIds().length > 0 && !store.today;
   const general: Command[] = [
@@ -239,7 +243,23 @@ const fetchAll = async () => {
 };
 const tick = () => { if (!document.hidden) refreshAll(); };
 
+/** What was typed, ticked and folded in, so closing the app or installing an update loses nothing. */
+const VIEW = 'view';
+let savedView = localStorage.getItem(VIEW);
+const keepView = () => {
+  const known = (ids: Iterable<string>) => [...ids].filter((id) => store.config.repos[id]);
+  const view: SavedView = { repos: Object.fromEntries(known(Object.keys(store.ui)).map((id) => [id, packRepo(store.ui[id]!)])), collapsed: known(store.collapsed), unselected: known(store.unselected) };
+  const text = JSON.stringify(view);
+  if (text !== savedView) { localStorage.setItem(VIEW, text); savedView = text; }
+};
+
 await loadConfig();
+const last = unpackView(savedView);
+for (const [id, ui] of Object.entries(last.repos)) store.ui[id] = { ...freshUi(), ...ui };
+last.collapsed.forEach((id) => store.collapsed.add(id));
+last.unselected.forEach((id) => store.unselected.add(id));
+setInterval(keepView, 2000);
+addEventListener('pagehide', keepView);
 applyPrefs();
 drawAll();
 drawActivity();

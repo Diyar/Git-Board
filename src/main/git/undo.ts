@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { git, fail } from './run';
 import { gitDirOf, readOperation } from './read';
 import type { Target } from './actions';
@@ -6,7 +7,31 @@ const quiet = { quiet: true };
 /** A local branch at one moment. `remote` and `merge` are what it follows, kept to bring back a deleted branch. */
 interface Spot { name: string; oid: string; current: boolean; worktree: string; remote: string; merge: string }
 interface Change { name: string; before: Spot; after: string | null; shared: boolean }
-export interface UndoEntry { label: string; keepFiles: boolean; changes: Change[] }
+/** `at` is when it was done, in milliseconds. */
+export interface UndoEntry { label: string; keepFiles: boolean; changes: Change[]; at: number }
+
+/** Git may throw away commits that no branch has after two weeks. */
+const KEPT = 14 * 86_400_000;
+const isOid = (v: unknown) => typeof v === 'string' && /^[0-9a-f]{40,64}$/.test(v);
+const isEntry = (e: UndoEntry) => typeof e?.label === 'string' && Number.isFinite(e.at) && Array.isArray(e.changes) && e.changes.length > 0
+  && e.changes.every((c) => typeof c?.name === 'string' && c.before?.name === c.name && isOid(c.before.oid) && (c.after === null || isOid(c.after)));
+/** What could be undone when the app closed, by repo id. Whether it still fits is checked before it is offered. */
+export const loadUndos = (file?: string, now = Date.now()) => {
+  const kept = new Map<string, UndoEntry[]>();
+  if (!file) return kept;
+  try {
+    for (const [id, list] of Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, UndoEntry[]>)) {
+      // An older entry only fits after the newer ones, so the list starts after the last one that is too old or damaged.
+      const good = list.slice(list.findLastIndex((e) => !isEntry(e) || now - e.at > KEPT) + 1);
+      if (good.length) kept.set(id, good);
+    }
+  } catch { /* none yet, or not readable: then there is nothing to undo */ }
+  return kept;
+};
+export const saveUndos = (file: string | undefined, undos: Map<string, UndoEntry[]>) => {
+  if (!file) return;
+  try { fs.writeFileSync(`${file}.tmp`, JSON.stringify(Object.fromEntries(undos))); fs.renameSync(`${file}.tmp`, file); } catch { /* it still works until the app closes */ }
+};
 
 export const snapshot = async (repo: string): Promise<Spot[]> => {
   const fields = ['refname', 'objectname', 'HEAD', 'worktreepath', 'upstream:remotename', 'upstream:remoteref'];
@@ -27,7 +52,7 @@ export const entryFor = async (repo: string, label: string, before: Spot[], keep
     const after = now.get(s.name) ?? null;
     return { name: s.name, before: s, after, shared: !!after && await onRemote(repo, after) };
   }));
-  return changes.length ? { label, keepFiles, changes } : null;
+  return changes.length ? { label, keepFiles, changes, at: Date.now() } : null;
 };
 
 /** Why this can't be undone any more, or null when it can. */
@@ -45,6 +70,8 @@ export const undo = async (repo: Target, entry: UndoEntry) => {
   if (readOperation(await gitDirOf(repo.path))) fail('BUSY', 'A merge or rebase is in progress in this repo. Finish or stop it first.');
   const problem = await problemWith(repo.path, entry);
   if (problem) fail(problem.code, problem.message);
+  const there = (await git(repo.path, ['cat-file', '--batch-check'], { ...quiet, input: entry.changes.map((c) => `${c.before.oid}\n`).join('') })).stdout;
+  if (/ missing$/m.test(there)) fail('GONE', 'Git has cleaned up the commits this would go back to, so it can’t be undone any more.');
   const spots = new Map((await snapshot(repo.path)).map((s) => [s.name, s]));
   const current = entry.changes.find((c) => spots.get(c.name)?.current);
   for (const { name } of entry.changes) {

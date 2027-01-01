@@ -4,6 +4,7 @@ import { findItems, type Findable } from './search.js';
 import { compareBranches } from './branch-tools.js';
 import { pickFile } from './file-history.js';
 import { showWorktrees } from './places.js';
+import { checkOutRequest, requestsOf } from './pull-requests.js';
 
 export interface Command extends Findable { run: () => unknown }
 const TABS: [TabName, string][] = [['changes', 'Changes'], ['branches', 'Branches'], ['merge', 'Merge'], ['history', 'History'], ['stashes', 'Stashes']];
@@ -31,6 +32,8 @@ const commands = (): Command[] => repoIds().flatMap((id) => {
       { label: `History of ${b.name}`, hint: name, run: () => goTo(id, 'history', { historyRef: b.ref, incoming: null, commit: null }) },
       b.behind > 0 && { label: `Pull ${b.name}`, hint: name, run: () => pull(id, b.name) },
     ].filter((x) => !!x)),
+    ...state.remoteBranches.filter((r) => !state.branches.some((b) => b.name === r.short)).map((r) => ({ label: `Switch to ${r.short}`, hint: `On the remote of ${name}`, run: () => report(switchBranch(id, r.name, true), `Switched to ${r.short}.`) })),
+    ...requestsOf(id).filter((p) => p.forMe).map((p) => ({ label: `Check out #${p.number} ${p.title}`, hint: name, run: () => checkOutRequest(id, p.number) })),
   ];
 });
 /** Finds a branch, repo or action by typing a few letters of it. */

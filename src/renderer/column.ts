@@ -9,6 +9,7 @@ import { dragHandle } from './drag.js';
 import { repoSettings } from './repo-settings.js';
 import { showSubmodules, showWorktrees } from './places.js';
 import { newTag, tagRows } from './tags.js';
+import { showPast } from './past.js';
 import { readPullRequests, requestLinks, requestProblem } from './pull-requests.js';
 import type { ApiArgs, Branch, RemoteBranch, RepoView } from '../shared/types.js';
 
@@ -63,6 +64,7 @@ const repoMenu = (id: string) => (e: OnMenu) => {
     { label: 'Open terminal', disabled: !usable, run: () => report(api('openTerminal', { repoId: id })) },
     { label: 'Worktrees', disabled: !usable, run: () => showWorktrees(id) },
     usable && state.hasSubmodules && { label: 'Submodules', run: () => showSubmodules(id) },
+    { label: 'Recover earlier work', disabled: !usable, run: () => showPast(id, null, newBranch) },
     { label: 'Repo settings', disabled: !usable, run: () => repoSettings(id) },
     { label: 'Remove from workspace', danger: true, run: async () => {
       if (await ask({ title: `Remove ${store.config.repos[id].name}?`, danger: true, action: 'Remove from workspace', message: 'The repo on disk is not touched. If no other workspace uses it, its saved sequences are deleted.' }))
@@ -83,6 +85,7 @@ const localMenu = (id: string, state: RepoView, b: Branch) => (e: OnMenu) => {
     { label: 'New branch from here', run: () => newBranch(id, b.ref) },
     { label: 'Tag its latest commit', run: () => newTag(id, b.ref, b.name) },
     { label: 'Copy name', run: async () => { await report(api('copyText', { text: b.name })); toast(`Copied ${b.name}.`); } },
+    { label: 'Where it was before', run: () => showPast(id, b.name, newBranch) },
     { label: 'Rename branch', run: () => renameBranch(id, b.name) },
     { label: 'Delete branch', danger: true, disabled: b.current, run: () => run(id, 'Deleting', 'deleteBranch', { branch: b.name }, `Deleted ${b.name}.`) },
   ]);
@@ -132,7 +135,7 @@ const branchPanel = (id: string, state: RepoView) => {
 };
 
 /** Actions that mostly wait for a remote, by what the column says meanwhile. */
-const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Updating submodules']);
+const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Updating submodules', 'Getting the pull request']);
 export const column = (id: string) => {
   const repo = store.config.repos[id];
   const state = store.repos[id];

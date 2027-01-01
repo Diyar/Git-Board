@@ -95,10 +95,10 @@ const chainRepo = () => {
 const cipher: Cipher = { available: async () => true, encrypt: async (t) => Buffer.from([...t].reverse().join('')), decrypt: async (b) => [...b.toString()].reverse().join('') };
 const noDialogs: Dialogs = { pickFolder: async () => null, openFile: async () => null, pickProgram: async () => null, saveFile: async () => null, openFolder: () => undefined,
   openEditor: async () => {}, openTerminal: async () => {}, openLink: () => undefined, copyText: () => {}, notify: () => {} };
-interface TestParts { config?: Config; emit?: Emit; dialogs?: Partial<Dialogs>; onPrefs?: (prefs: Prefs) => void; providers?: Providers; request?: typeof fetch }
+interface TestParts { config?: Config; emit?: Emit; dialogs?: Partial<Dialogs>; onPrefs?: (prefs: Prefs) => void; providers?: Providers; request?: typeof fetch; undoFile?: string }
 /** The app's action list with stand-ins for Windows. `ok`, `asks` and `refused` say how an action must end. */
-const testApi = ({ config = new Config(path.join(tempDir(), 's.json')), emit = () => {}, dialogs = {}, onPrefs, providers = createProviders(), request }: TestParts = {}) => {
-  const call = createApi({ config, emit, dialogs: { ...noDialogs, ...dialogs }, onPrefs, providers, request, keys: new KeyStore(path.join(tempDir(), 'k.json'), cipher) });
+const testApi = ({ config = new Config(path.join(tempDir(), 's.json')), emit = () => {}, dialogs = {}, onPrefs, providers = createProviders(), request, undoFile }: TestParts = {}) => {
+  const call = createApi({ config, emit, dialogs: { ...noDialogs, ...dialogs }, onPrefs, providers, request, undoFile, keys: new KeyStore(path.join(tempDir(), 'k.json'), cipher) });
   type Args<K extends ApiName> = ApiArgs<K> & { confirmed?: boolean };
   const answer = async (name: ApiName, args?: object) => { const r = await call(name, args); if (!r.ok) assert.fail(r.error.message); return r.value; };
   const questionIn = (value: unknown) => (value as Partial<Confirm> | null | undefined)?.confirm;

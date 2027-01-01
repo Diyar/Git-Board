@@ -1,5 +1,6 @@
 import { h, button, ago, plural, askText, ask, openMenu, asError, toast, type Child } from './ui.js';
-import { store, uiOf, api, act, run, report, redraw, clearCommit, pull, editorName, type RepoUi, type Slot, type Slots, type TabName } from './store.js';
+import { commitMenu } from './commit-tools.js';
+import { store, uiOf, api, act, run, report, redraw, clearCommit, pull, editorName, startHere, type RepoUi, type Slot, type Slots, type TabName } from './store.js';
 import { branchOptions, runNotice, sequencePanel } from './sequence.js';
 import { diffView } from './diff.js';
 import { blockIsOn, partsOf, toggleParts, unitsOf } from './parts.js';
@@ -32,6 +33,29 @@ const markResolved = async (id: string, path: string) => {
   if (r?.markers.length && await ask({ title: 'Conflict markers are still in this file', action: 'Mark resolved anyway',
     message: `“${path}” still contains lines such as <<<<<<< or >>>>>>>. Mark it resolved only if they belong there.` }))
     await run(id, 'Marking', 'markResolved', { paths: [path], force: true });
+};
+
+/** What the two versions of a conflicted file are. In a rebase the branch below comes first, and the user's own commit is the one coming in. */
+const sidesOf = ({ operation, head }: RepoView): [ours: string, theirs: string] => {
+  const here = `Version of ${head.branch ?? 'this branch'}`;
+  if (operation === 'rebase') return ['Version of the branch you rebase onto', 'Version of your commit'];
+  return [here, operation === 'merge' ? 'Version being merged in' : operation === 'cherry-pick' ? 'Version of the commit' : operation === 'revert' ? 'Version with the commit taken back' : 'Version from the stash'];
+};
+const keepMenu = (id: string, state: RepoView, path: string) => (e: MouseEvent & { currentTarget: HTMLElement }) => {
+  const [ours, theirs] = sidesOf(state);
+  const keep = async (side: 'ours' | 'theirs') => { if (await run(id, 'Resolving', 'keepSide', { path, side }, `Resolved ${path} with one version.`)) { uiOf(id).open = null; redraw(id); } };
+  openMenu(e.currentTarget, [{ label: ours, run: () => keep('ours') }, { label: theirs, run: () => keep('theirs') }]);
+};
+/** After bringing or reverting was found to conflict: offers to do it anyway, with the conflicts to resolve under Changes. */
+const offerResolve = async (id: string, what: 'bring' | 'revert', oids: string[], branch: string, files: string[]) => {
+  const away = store.repos[id]?.head?.branch !== branch;
+  const yes = await ask({ title: what === 'bring' ? `This conflicts with ${branch}` : 'Later commits changed the same lines', action: away ? `Switch to ${branch} and resolve` : 'Resolve it here',
+    message: `In ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}. Nothing was changed yet. You can resolve it under Changes, or stop there to get ${branch} back as it was.` });
+  if (!yes) return false;
+  const r = await report(startHere(id, { what, oids, branch }));
+  if (!r) return false;
+  if (r.status === 'resolving') { Object.assign(uiOf(id), { tab: 'changes', open: null }); redraw(id); toast('Resolve the files with a conflict, then choose Continue.'); } else toast(`Done on ${branch}. Push it when you are ready.`);
+  return true;
 };
 
 /** Offers what to ignore for a new file: itself, its folder, or everything that ends the same. */
@@ -92,11 +116,12 @@ const changesTab = (id: string, state: RepoView) => {
       c.untracked && button('Ignore', ignoreMenu(id, c.path), { class: 'quiet', disabled: busy, title: 'Leave it out of git with a line in .gitignore', 'aria-label': `Ignore ${c.path}`, 'data-key': `ignore-${c.path}` }),
       c.kind === 'conflict' && !filled(c) && fixButton(id, c.path, busy),
       filled(c) && button('Start over', async () => { if (await run(id, 'Starting over', 'startOver', { path: c.path })) { ui.open = null; redraw(id); } }, { disabled: busy, title: 'Bring the conflict back and forget the remembered fix' }),
+      c.kind === 'conflict' && button('Keep one version', keepMenu(id, state, c.path), { disabled: busy, title: 'Settle the whole file with one of its two versions', 'aria-haspopup': 'menu', 'data-key': `keep-${c.path}` }),
       c.kind === 'conflict' && button('Mark resolved', () => markResolved(id, c.path), { disabled: busy })),
     filled(c) && h('p', { class: 'soft filled' }, 'Filled in the way you fixed this conflict before. Check it, then mark it resolved.'),
     ui.open?.key === c.path && [
-      h('div', { class: 'row' }, h('span', { class: 'soft grow' }, !merging && ui.open.data && 'blocks' in ui.open.data && ui.open.data.blocks ? 'Tick the parts or lines to commit' : ''), c.kind !== 'new' && [button('File history', () => showFileHistory(id, c.from ?? c.path), { class: 'quiet' }), c.kind !== 'deleted' && !(ui.open.data && 'images' in ui.open.data && !ui.open.data.text.includes('\n@@')) && button('Who changed it', () => showBlame(id, c.path), { class: 'quiet', title: 'Who last changed each line' })]),
-      diffView(ui.open.data, { path: c.path, picker: merging ? undefined : { isOn: (b) => blockIsOn(ui, c.path, b), toggle: (ids) => { toggleParts(ui, c.path, blocksIn(ui), ids); redraw(id); } } })]);
+      h('div', { class: 'row' }, h('span', { class: 'grow' }), c.kind !== 'new' && [button('File history', () => showFileHistory(id, c.from ?? c.path), { class: 'quiet' }), c.kind !== 'deleted' && !(ui.open.data && 'images' in ui.open.data && !ui.open.data.text.includes('\n@@')) && button('Who changed it', () => showBlame(id, c.path), { class: 'quiet', title: 'Who last changed each line' })]),
+      diffView(ui.open.data, { path: c.path, again: (how) => api('fileDiff', { repoId: id, path: c.path, how }), picker: merging ? undefined : { isOn: (b) => blockIsOn(ui, c.path, b), toggle: (ids) => { toggleParts(ui, c.path, blocksIn(ui), ids); redraw(id); } } })]);
   };
   const fixLast = () => state.head.oid && !state.head.unborn && button('Fix last commit', () => startFixing(id, state), { class: 'quiet', disabled: busy, title: 'Change its message or add files, while it is not pushed', 'data-key': 'fix-last' });
   if (!files.length && !merging && !fixing) return h('div', { class: 'panel' }, h('p', { class: 'empty' }, 'No uncommitted changes.'), h('div', { class: 'row' }, fixLast()));
@@ -139,7 +164,7 @@ const changesTab = (id: string, state: RepoView) => {
           const r = await askText({ title: some ? `Stash ${plural(ticked.length, 'ticked file')}` : 'Stash all changes', label: 'Name (optional)', action: 'Stash changes', required: false,
             hint: some ? `Sets the ticked files aside${ui.left.size ? ', whole, also those of which you ticked only parts' : ''}. The others stay. Bring them back from the Stashes tab.` : 'Sets every change aside, including new files. Bring them back from the Stashes tab.' });
           if (r) run(id, 'Stashing', 'stashSave', { message: r.text, paths }, 'Changes stashed.');
-        }, { disabled: busy || !files.length }), fixLast()])));
+        }, { disabled: busy || !files.length }), fixLast()], button('⋯', commitMenu(id), { class: 'quiet more', 'aria-label': 'Help with the message', title: 'Co-authors and template', 'aria-haspopup': 'menu', 'data-key': 'commit-menu' }))));
 };
 
 const PLACE: Record<PlaceStatus, string> = { has: 'Has it', copy: 'Has it as a copy', remote: 'On the remote, not pulled yet', missing: 'Doesn’t have it' };
@@ -161,8 +186,8 @@ const placesList = (id: string, oid: string) => {
   const busy = !!store.busy[id];
   const again = () => loadPlaces(id, oid);
   const bringTo = async (branch: string) => {
-    const r = await run(id, 'Bringing the commit', 'bringCommit', { oid, branch }, (v) => v.status === 'brought' && `Added to ${branch}. Push it when you are ready.`);
-    if (r?.status === 'conflict') toast(`Not added. It would conflict in ${branch}, in: ${r.files.join(', ')}. Nothing was changed.`, 'error');
+    const r = await run(id, 'Bringing the commit', 'bringCommits', { oids: [oid], branch }, (v) => v.status === 'brought' && `Added to ${branch}. Push it when you are ready.`);
+    if (r?.status === 'conflict' && await offerResolve(id, 'bring', [oid], branch, r.files)) return;
     if (r) again();
   };
   const order: PlaceStatus[] = ['has', 'copy', 'remote', 'missing'];
@@ -183,7 +208,7 @@ const commitActions = (id: string, state: RepoView, oid: string) => {
   const busy = !!store.busy[id];
   const revert = async () => {
     const r = await run(id, 'Reverting', 'revertCommit', { oid }, (v) => v.status === 'reverted' && `Reverted on ${v.branch}. Push it when you are ready.`);
-    if (r?.status === 'conflict') toast(`Not reverted. Later commits changed the same lines, in: ${r.files.join(', ')}. Nothing was changed.`, 'error');
+    if (r?.status === 'conflict') await offerResolve(id, 'revert', [oid], r.branch, r.files);
   };
   return h('div', { class: 'row commit-actions' },
     button('New branch here', () => newBranch(id, oid), { disabled: busy }), button('Tag', () => newTag(id, oid, `commit ${oid.slice(0, 10)}`), { disabled: busy }),
@@ -206,6 +231,20 @@ const markLines = (marks: CommitMark[], named: boolean) => (['remote', 'local'] 
   return h('span', { class: `only ${side}`, title: names.length > 3 ? names.join(', ') : null }, `${sign} ${text}`);
 });
 
+/** Brings the ticked commits to a branch. They stay ticked until that worked. */
+const bringPicked = async (id: string, branch: string) => {
+  const ui = uiOf(id);
+  const oids = [...ui.picks ?? []];
+  const r = await run(id, 'Bringing the commits', 'bringCommits', { oids, branch }, (v) => v.status === 'brought' && `Added ${plural(v.count, 'commit')} to ${branch}.${v.count < oids.length ? ' It had the others already.' : ''} Push it when you are ready.`);
+  if (r?.status === 'brought' || (r?.status === 'conflict' && await offerResolve(id, 'bring', oids, branch, r.files))) { ui.picks = null; redraw(id); }
+};
+const pickBar = (id: string, state: RepoView) => {
+  const ui = uiOf(id);
+  if (!ui.picks) return null;
+  const into = state.branches.find((b) => b.name === ui.pickInto)?.name ?? state.head.branch ?? state.branches[0]?.name;
+  return h('div', { class: 'row pick-bar' }, h('span', { class: 'soft' }, ui.picks.size ? `${plural(ui.picks.size, 'commit')} ticked` : 'Tick the commits'), h('label', { class: 'inline' }, 'Bring to', h('select', { value: into, 'data-key': 'pick-into', onchange: (e) => { ui.pickInto = e.target.value; } }, state.branches.map((b) => h('option', { value: b.name }, b.name)))),
+    button('Bring commits', (e) => bringPicked(id, e.currentTarget.closest('.pick-bar')!.querySelector('select')!.value), { class: 'primary', disabled: !!store.busy[id] || !ui.picks.size, 'data-key': 'pick-go' }), button('Cancel', () => { ui.picks = null; redraw(id); }));
+};
 const historyTab = (id: string, state: RepoView) => {
   const ui = uiOf(id);
   const refs = [...state.branches, ...state.remoteBranches];
@@ -261,7 +300,7 @@ const historyTab = (id: string, state: RepoView) => {
     return h('div', { class: 'detail' }, h('pre', { dir: 'auto' }, open.data.message), h('p', { class: 'soft' }, `Commit ${open.key.slice(0, 10)}`), commitActions(id, state, open.key), placesList(id, open.key), h('ul', { class: 'file-list' }, open.data.files?.map((f) => h('li', {},
       button([h('span', { class: `kind ${f.kind}` }, KIND[f.kind]), h('span', { class: 'path', dir: 'auto' }, f.path)],
         () => { const k = `${open.key} ${f.path}`; if (ui.commitFile?.key === k) { ui.commitFile = null; redraw(id); } else load(id, 'commitFile', k, () => api('commitDiff', { repoId: id, oid: open.key, path: f.path, from: f.from })); }, { class: 'file' }),
-      ui.commitFile?.key === `${open.key} ${f.path}` && [h('div', { class: 'row' }, h('span', { class: 'grow' }), button('File history', () => showFileHistory(id, f.path), { class: 'quiet' })), diffView(ui.commitFile.data, { path: f.path })]))));
+      ui.commitFile?.key === `${open.key} ${f.path}` && [h('div', { class: 'row' }, h('span', { class: 'grow' }), button('File history', () => showFileHistory(id, f.path), { class: 'quiet' })), diffView(ui.commitFile.data, { path: f.path, again: (how) => api('commitDiff', { repoId: id, oid: open.key, path: f.path, from: f.from, how }) })]))));
   };
   return h('div', { class: 'panel' },
     behind ? h('div', { class: 'notice' },
@@ -273,6 +312,7 @@ const historyTab = (id: string, state: RepoView) => {
       : [h('div', { class: 'history-head' }, h('label', { class: 'inline' }, 'Branch', h('select', { value: wanted, 'data-key': 'history-ref', onchange: (e) => { ui.historyRef = e.target.value; ui.commit = null; redraw(id); } },
         h('option', { value: 'local' }, 'All local branches'), h('option', { value: 'all' }, 'All branches, remote ones too'), branchOptions(state, several ? null : wanted))),
       button('Compare branches', () => compareBranches(id, wanted.startsWith('refs/') ? wanted : undefined), { class: 'quiet', disabled: refs.length < 2, 'data-key': 'compare' }),
+      button('Bring several', () => { ui.picks = ui.picks ? null : new Set(); redraw(id); }, { class: 'quiet', 'aria-pressed': String(!!ui.picks), title: 'Tick commits to copy to another branch', 'data-key': 'pick' }),
       h('label', { class: 'check', title: whole ? 'Draw the lines between commits' : 'Shown when every commit is listed, without a search' }, h('input', { type: 'checkbox', checked: store.config.prefs.graph, disabled: !whole, 'data-key': 'graph', onchange: async (e) => { store.config.prefs.graph = e.target.checked; redraw(id); await report(api('setPrefs', { prefs: { graph: e.target.checked } })); } }), 'Graph'), h('span', { class: 'grow' }),
       button(ui.filter ? 'Clear filter' : 'Filter', () => { clearTimeout(ui.filterTimer); ui.filterTyped = {}; ui.filter = ui.filter ? null : {}; ui.commit = null; redraw(id); }, { class: 'quiet', 'aria-expanded': String(!!ui.filter), title: 'By author, day, file or changed text', 'data-key': 'filter' }),
       h('input', { type: 'search', placeholder: 'Find by message or commit id', 'aria-label': 'Find a commit', 'data-key': 'history-search', value: ui.historyTyped ?? search, oninput: (e) => {
@@ -285,10 +325,12 @@ const historyTab = (id: string, state: RepoView) => {
         sideTab(undefined, 'Everything', 'Commits without a mark are both here and on the remote'),
         sideTab('remote', `↓ Remote only${count(counts?.remote)}`, 'Fetched from the remote, not in your local branch yet'),
         sideTab('local', `↑ Local only${count(counts?.local)}`, 'In your local branch, not pushed yet'))],
+    !behind && pickBar(id, state),
     !rows ? h('p', { class: 'empty' }, 'Loading') : !rows.length ? h('p', { class: 'empty' }, nothing)
       : h('ul', { class: 'commits', 'data-scroll': 'commits' }, rows.map((c, i) => graphed(c, i,
+        h('div', { class: 'file-row' }, ui.picks && !behind && h('input', { type: 'checkbox', checked: ui.picks.has(c.oid), disabled: c.parents.length !== 1, title: c.parents.length > 1 ? 'A merge can’t be copied. Merge its branch instead.' : null, 'aria-label': `Bring ${c.subject}`, 'data-key': `pick-${c.oid}`, onchange: (e) => { if (e.target.checked) ui.picks?.add(c.oid); else ui.picks?.delete(c.oid); redraw(id); } }),
         button([names(c.oid, c.tags), h('span', { class: 'subject', dir: 'auto' }, c.subject), h('span', { class: 'soft' }, `${c.author}, ${ago(c.date)}`), markLines(c.marks, several)],
-          () => { if (open?.key === c.oid) { ui.commit = null; redraw(id); } else { load(id, 'commit', c.oid, () => api('commitDetail', { repoId: id, oid: c.oid })); loadPlaces(id, c.oid); } }, { class: `commit-row${c.parents.length > 1 ? ' merge' : ''}`, 'data-key': c.oid, title: c.oid }),
+          () => { if (open?.key === c.oid) { ui.commit = null; redraw(id); } else { load(id, 'commit', c.oid, () => api('commitDetail', { repoId: id, oid: c.oid })); loadPlaces(id, c.oid); } }, { class: `commit-row${c.parents.length > 1 ? ' merge' : ''}`, 'data-key': c.oid, title: c.oid })),
         open?.key === c.oid && detail())),
       more && h('li', {}, button('Show more', () => get(rows.length)))));
 };
@@ -300,7 +342,7 @@ const stashesTab = (id: string, state: RepoView) => {
   return h('div', { class: 'panel' }, h('ul', { class: 'file-list', 'data-scroll': 'stashes' }, state.stashes.map((s) => h('li', {},
     button([h('span', { class: 'path', dir: 'auto' }, s.message), h('span', { class: 'soft' }, ago(s.date))],
       () => { if (ui.stash?.key === s.oid) { ui.stash = null; redraw(id); } else load(id, 'stash', s.oid, () => api('stashDiff', { repoId: id, oid: s.oid })); }, { class: 'file' }),
-    ui.stash?.key === s.oid && diffView(ui.stash.data),
+    ui.stash?.key === s.oid && diffView(ui.stash.data, { again: (how) => api('stashDiff', { repoId: id, oid: s.oid, how }) }),
     h('div', { class: 'row' },
       button('Restore', () => run(id, 'Restoring', 'stashPop', { oid: s.oid }, 'Changes restored.'), { disabled: busy, title: 'Bring the changes back and remove the stash' }),
       button('Restore and keep', () => run(id, 'Restoring', 'stashApply', { oid: s.oid }, 'Changes restored. The stash was kept.'), { disabled: busy }),

@@ -22,6 +22,12 @@ const kindOf = (address: string) => {
 };
 export const isKnownHost = (address: string) => !!kindOf(address);
 
+/** Where a host keeps the commits of a pull request, so that one from a fork can be fetched too. Not every host does. */
+export const requestRef = (address: string, number: number) => {
+  const host = kindOf(address)?.host;
+  return !Number.isInteger(number) ? null : host === 'github' ? `refs/pull/${number}/head` : host === 'gitlab' ? `refs/merge-requests/${number}/head` : null;
+};
+
 /** The sign-in git already has for this address. Never asks the user, and never leaves the main process. */
 export const loginFor = async (repo: string, address: string): Promise<Login | null> => {
   const kind = kindOf(address);

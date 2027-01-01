@@ -2,7 +2,7 @@ import { h, button } from './ui.js';
 import { store, api, report, loadConfig, uiOf, run, pull, redrawAll, refreshAll } from './store.js';
 import { mayPush } from './push.js';
 import { chooseSequence } from './sequence.js';
-import { requestsOf, showRequest } from './pull-requests.js';
+import { checkOutRequest, requestsOf, showRequest } from './pull-requests.js';
 import { todayItems, type TodayItem } from './today-items.js';
 
 export const showToday = (on: boolean) => { store.today = on; redrawAll(); refreshAll(); };
@@ -39,7 +39,7 @@ export const todayView = () => {
           button('Open', () => open(ws.id, id), { class: 'quiet', 'data-key': `open-${id}` })),
         h('ul', {}, items.map((item) => {
           const [label, act]: Do = doItem[item.kind] ?? ['Show', () => open(ws.id, id, item)];
-          return h('li', {}, h('span', { class: `mark ${item.tone}` }), h('span', { class: 'grow', dir: 'auto' }, item.text), button(label, () => act(id, item), { disabled: !!busy, 'data-key': `${item.kind}-${item.sequence ?? item.number ?? ''}-${id}` }));
+          return h('li', {}, h('span', { class: `mark ${item.tone}` }), h('span', { class: 'grow', dir: 'auto' }, item.text), item.forMe && button('Check out', () => checkOutRequest(id, item.number!), { disabled: !!busy, title: 'Get its branch and switch to it', 'data-key': `checkout-${item.number}-${id}` }), button(label, () => act(id, item), { disabled: !!busy, 'data-key': `${item.kind}-${item.sequence ?? item.number ?? ''}-${id}` }));
         })));
     }).filter(Boolean);
     return cards.length > 0 && h('div', { class: 'today-group' }, h('h2', {}, ws.name), h('div', { class: 'cards' }, cards));
