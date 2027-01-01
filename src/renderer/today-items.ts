@@ -1,4 +1,5 @@
 import { plural } from './ui.js';
+import { isDiscarded } from './discarded.js';
 import { outlook } from './sequence-choice.js';
 import type { PullRequest, RepoState, Sequence, StepForecast } from '../shared/types.js';
 
@@ -59,7 +60,7 @@ export const todayItems = (state: RepoState, { sequences = [], forecast = [], re
   if (ahead.length) items.push({ kind: 'push', tone: 'done', branches: ahead, text: `Not pushed yet: ${names(ahead)}.` });
   for (const p of requests) { const { tone, text } = p.forMe ? { tone: 'waiting' as const, text: 'Waiting for your review' } : requestText(p); items.push({ kind: 'request', tone, number: p.number, ...(p.forMe && { forMe: true as const }), text: `#${p.number} ${p.title}: ${text}.` }); }
   if (state.changes.length && !unfinished) items.push({ kind: 'changes', tone: 'clear', tab: 'changes', text: `${plural(state.changes.length, 'uncommitted file')}${state.head.branch ? ` on ${state.head.branch}` : ''}.` });
-  const old = state.stashes.filter((s) => now.getTime() - new Date(s.date).getTime() > WEEK).length;
+  const old = state.stashes.filter((s) => !isDiscarded(s) && now.getTime() - new Date(s.date).getTime() > WEEK).length;
   if (old) items.push({ kind: 'stashes', tone: 'clear', tab: 'stashes', text: `${plural(old, 'stash', 'stashes')} older than a week.` });
   return items;
 };

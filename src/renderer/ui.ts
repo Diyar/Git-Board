@@ -74,6 +74,21 @@ export const toast = (message: string, kind: 'ok' | 'error' = 'ok') => {
 interface DialogOptions<T> { title: string; body: Child; action?: string; danger?: boolean; submit?: () => T | Promise<T>; wide?: boolean | string; cancel?: string }
 /** What was thrown, as an error. */
 export const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e))) as Error & { code?: string; skip?: boolean };
+/** An error in a list. Long output is folded away behind its first line. */
+export const problemText = (message: string): Child => {
+  const lines = message.split('\n');
+  return lines.length < 5 ? h('span', {}, message) : h('details', {}, h('summary', {}, lines.find((l) => l.trim()) ?? 'Show the output'), h('pre', { class: 'output', dir: 'auto' }, message));
+};
+/** Tells the user what went wrong. What the checks of a repo printed stays until it is closed, because it has to be read. */
+export const complain = (problem: unknown, where = '') => {
+  const e = asError(problem);
+  if (e.code !== 'HOOK') { toast(`${where && `${where}: `}${e.message}`, 'error'); return; }
+  const copied = h('span', { class: 'soft', role: 'status' });
+  openDialog({ title: where ? `Refused in ${where}` : 'This was refused', cancel: 'Close', wide: true, body: [
+    h('p', { class: 'soft' }, 'This repo has checks (git hooks) that run before a commit or push goes through. This is what they and git said:'),
+    h('pre', { class: 'output', dir: 'auto', tabindex: '0' }, e.message),
+    h('div', { class: 'row' }, button('Copy', async () => { const r = await window.board.call('copyText', { text: e.message }); copied.textContent = r.ok ? 'Copied.' : 'That could not be copied.'; }, { class: 'i-copy' }), copied)] });
+};
 /** Opens a dialog. Resolves with what `submit` returns, or null when dismissed. */
 export const openDialog = <T = boolean>({ title, body, action, danger = false, submit = () => true as T, wide = false, cancel = 'Cancel' }: DialogOptions<T>) => new Promise<T | null>((resolve) => {
   const error = h('p', { class: 'field-error', role: 'alert' });

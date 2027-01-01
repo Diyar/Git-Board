@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { git, fail, messageOf, outputOf } from './run';
+import { git, fail, GitError, messageOf, outputOf } from './run';
+import { withHooks } from './hooks';
 import { commitOf, plainDiff, readRefs, readRepo, stashes } from './read';
 import { chooseParts, patchOf, splitBlocks } from './blocks';
 import type { Change, LastCommit, PullAllResult, PullResult, Ref, Stash } from '../../shared/types';
@@ -74,7 +75,7 @@ const push = async (repo: Target, name: string) => {
   if (!repo.remote) fail('NO_REMOTE', 'This repo has no remote to push to.');
   try {
     // Always the same name on both sides, so a branch that tracks e.g. origin/main can't write to it.
-    await git(repo.path, ['push', '--set-upstream', repo.remote, `refs/heads/${name}:refs/heads/${name}`]);
+    await withHooks(repo, 'push', () => git(repo.path, ['push', '--set-upstream', repo.remote!, `refs/heads/${name}:refs/heads/${name}`]));
   } catch (e) {
     if (/\((non-fast-forward|fetch first)\)/.test(outputOf(e).stderr)) fail('PUSH_REJECTED', `The remote has commits on “${name}” that you don't have yet. Pull first, then push.`);
     throw e;
@@ -142,6 +143,18 @@ const deleteBranch = async (repo: Target, name: string, isCopied: (branch: Ref) 
   return { ...doneOn('deleted', name), oid: branch.oid };
 };
 
+const HOUR = 60 * 60_000;
+/** Runs a command that makes a commit. Hooks may take long, so it can be stopped, and what they say is kept. */
+export const runCommit = async (repo: Target, args: string[], options: { env?: Record<string, string>; input?: string } = {}) => {
+  const index = options.env?.GIT_INDEX_FILE ?? (await git(repo.path, ['rev-parse', '--path-format=absolute', '--git-path', 'index'], { quiet: true })).stdout.trim();
+  const head = async () => (await git(repo.path, ['rev-parse', '-q', '--verify', 'HEAD'], { quiet: true, okCodes: [0, 1] })).stdout.trim();
+  const before = await head();
+  try { await withHooks(repo, 'commit', () => git(repo.path, args, { ...options, timeout: HOUR, lock: `${index}.lock` })); } catch (e) {
+    // Stopped after the commit was made, while a last hook was still running.
+    if (e instanceof GitError && e.code === 'STOPPED' && await head() !== before) return;
+    throw e;
+  }
+};
 /** A file to commit. With `blocks`, only those parts of its changes: whole blocks, or single lines of them. */
 export type Picked = Change & { blocks?: string[] };
 /** Commits through an index of its own, so the parts that are left out stay as they are in the files. */
@@ -161,7 +174,7 @@ const saveParts = async (repo: Target, changes: Picked[], message: string, amend
       const chosen = chooseParts(blocks, wanted) ?? fail('BLOCKS_CHANGED', `“${file}” has changed since you chose parts of it. Look at it again and choose.`);
       await git(repo.path, ['apply', '--cached', '--whitespace=nowarn', '-'], { env, input: patchOf(header, chosen) });
     }
-    await git(repo.path, ['commit', ...(amend ? ['--amend'] : []), '-m', message.trim()], { env });
+    await runCommit(repo, ['commit', ...(amend ? ['--amend'] : []), '-m', message.trim()], { env });
     await git(repo.path, ['--literal-pathspecs', 'reset', '-q', ...byName], { input: names(changes) });
   } finally { await fs.rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {}); }
 };
@@ -172,11 +185,11 @@ const saveCommit = async (repo: Target, changes: Picked[], message: string, amen
   const asInput = (paths: string[]) => paths.map((p) => `${p}\0`).join('');
   const fromStdin = ['--pathspec-from-file=-', '--pathspec-file-nul'];
   const how = ['--literal-pathspecs', 'commit', ...(amend ? ['--amend'] : []), '--only', '-m', message.trim()];
-  if (!changes.length) { await git(repo.path, how); return; }
+  if (!changes.length) { await runCommit(repo, how); return; }
   const added = asInput(changes.filter((c) => c.untracked).map((c) => c.path));
   if (added) await git(repo.path, ['--literal-pathspecs', 'add', ...fromStdin], { input: added });
   try {
-    await git(repo.path, [...how, ...fromStdin],
+    await runCommit(repo, [...how, ...fromStdin],
       { input: asInput(changes.flatMap((c) => [c.path, c.from].filter((p) => p !== undefined))) });
   } catch (e) {
     if (added) await git(repo.path, ['--literal-pathspecs', 'rm', '--cached', '-q', ...fromStdin], { input: added }).catch(() => {});
@@ -230,6 +243,19 @@ const stashSave = async (repo: Target, message?: string, only?: Change[]) => {
   if ((await stashes(repo.path)).length === before) fail('NOTHING', 'There are no changes to stash.');
   return done('stashed');
 };
+/** Takes changes out of the files, into a stash that is marked as discarded. So nothing is lost until that is deleted. */
+const discard = async (repo: Target, files: Change[]) => {
+  const names = files.map((f) => f.path.split('/').at(-1));
+  await stashSave(repo, `Discarded: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}`, files);
+  return done('discarded');
+};
+const isDiscarded = (s: Stash) => /^On [^:]+: Discarded: /.test(s.message);
+/** Deletes every stash that holds discarded changes, the last first, because deleting one moves those after it. */
+const dropDiscarded = async (repo: Target) => {
+  const found = (await stashes(repo.path)).filter(isDiscarded).reverse();
+  for (const s of found) await stashDrop(repo, s);
+  return { status: 'dropped' as const, count: found.length };
+};
 type StashId = Pick<Stash, 'index' | 'oid'>;
 const stashRef = async (repo: Target, stash: StashId) => {
   const now = (await stashes(repo.path))[stash.index];
@@ -251,4 +277,4 @@ const stashDrop = async (repo: Target, stash: StashId) => {
   return done('dropped');
 };
 
-export { fetch, pull, pullAll, catchUp, push, switchTo, switchToRemote, createBranch, renameBranch, deleteBranch, commit, lastCommit, fixLastCommit, stashSave, stashApply, stashPop, stashDrop, moveBranch };
+export { fetch, pull, pullAll, catchUp, push, switchTo, switchToRemote, createBranch, renameBranch, deleteBranch, commit, lastCommit, fixLastCommit, stashSave, stashApply, stashPop, stashDrop, discard, isDiscarded, dropDiscarded, moveBranch };

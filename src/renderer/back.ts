@@ -1,5 +1,6 @@
 import { h, ago, openDialog, toast } from './ui.js';
 import { store, act, selectedIds } from './store.js';
+import { isDiscarded } from './discarded.js';
 import { inSelected } from './selected.js';
 import { likeNewest } from './alike.js';
 
@@ -11,7 +12,8 @@ const nameOf = (message: string) => /^On [^:]+: (.+)$/.exec(message)?.[1] ?? nul
 export const restoreInEach = async () => {
   const rows = selectedIds().flatMap((id) => {
     const state = store.repos[id];
-    return state?.state === 'ok' && state.stashes.length && !state.operation ? [{ id, stashes: state.stashes }] : [];
+    const stashes = state?.state === 'ok' && !state.operation ? state.stashes.filter((s) => !isDiscarded(s)) : [];
+    return stashes.length ? [{ id, stashes }] : [];
   });
   if (!rows.length) { toast('None of the ticked repos has a stash to restore.', 'error'); return; }
   const first = likeNewest(rows.flatMap((r) => r.stashes.map((s) => ({ id: r.id, at: new Date(s.date).getTime(), name: nameOf(s.message), stash: s }))), MINUTES);

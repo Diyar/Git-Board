@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { explainRemote } from './problems';
 import type { ActivityEntry } from '../../shared/types';
 
 interface GitProblem { code?: string; exitCode?: number | null; stdout?: string; stderr?: string }
 export interface GitOutput { stdout: string; stderr: string; exitCode: number | null }
-export interface GitOptions { input?: string; okCodes?: (number | null)[]; quiet?: boolean; env?: Record<string, string>; timeout?: number; /** Keeps every byte of the output, one per character. */ binary?: boolean; /** Called with what git says about its progress. */ onProgress?: (text: string) => void; /** What `stop` finds it by, when that isn't the folder. */ stopKey?: string }
+export interface GitOptions { input?: string; okCodes?: (number | null)[]; quiet?: boolean; env?: Record<string, string>; timeout?: number; /** Keeps every byte of the output, one per character. */ binary?: boolean; /** Called with what git says about its progress. */ onProgress?: (text: string) => void; /** What `stop` finds it by, when that isn't the folder. */ stopKey?: string; /** Lets `stop` end this one too. Gives the lock file it may leave behind then, which is removed. */ lock?: string }
 
 class GitError extends Error {
   readonly code: string;
@@ -39,11 +41,11 @@ const childEnv = () => {
   return { ...env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' };
 };
 
-/** Commands that wait for a remote. Only these can be stopped halfway, because that leaves the repo as it was. */
+/** Commands that wait for a remote. Stopping them halfway leaves the repo as it was. Others can only be stopped when they name their `lock`. */
 const NETWORK = new Set(['clone', 'fetch', 'push', 'submodule']);
-interface Running { key: string; child: ChildProcess; stopped: boolean }
+interface Running { key: string; child: ChildProcess; stopped: boolean; ended?: () => void }
 const running = new Set<Running>();
-/** Ends what is waiting for a remote in this folder. Says whether there was anything. */
+/** Ends what can be stopped in this folder. Says whether there was anything. */
 const stop = (key: string) => {
   const found = [...running].filter((r) => r.key === key);
   for (const r of found) {
@@ -51,18 +53,19 @@ const stop = (key: string) => {
     // On Windows, git is a small program that starts the real one, so the whole family has to end.
     if (process.platform === 'win32' && r.child.pid) spawn('taskkill', ['/pid', String(r.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => r.child.kill());
     else r.child.kill();
+    r.ended?.();
   }
   return found.length > 0;
 };
 
 /** Runs git without a shell. `quiet` marks background reads, which stay out of the activity log. */
-const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false, env, timeout = 5 * 60_000, binary = false, onProgress, stopKey = cwd }: GitOptions = {}) =>
+const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false, env, timeout = 5 * 60_000, binary = false, onProgress, stopKey = cwd, lock }: GitOptions = {}) =>
   new Promise<GitOutput>((resolve, reject) => {
     const started = Date.now();
     const child = spawn('git', quiet ? ['--no-optional-locks', ...args] : args,
       { cwd, env: { ...childEnv(), ...env }, windowsHide: true, timeout });
     const entry: Running = { key: stopKey, child, stopped: false };
-    if (NETWORK.has(args[0]) && !quiet) running.add(entry);
+    if (lock || (NETWORK.has(args[0]) && !quiet)) running.add(entry);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on('data', (d) => out.push(d));
@@ -89,6 +92,21 @@ const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false,
     let done = false;
     child.on('error', (e) => { if (!done) { done = true; finish(null, e); } });
     child.on('close', (c) => { if (!done) { done = true; finish(c); } });
+    // What a hook started can outlive it and keep the output open, so a stopped command doesn't wait for that.
+    const stopped = (c: number | null) => setTimeout(() => {
+      if (done) return;
+      done = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish(c);
+    }, 300);
+    child.on('exit', (c) => { if (entry.stopped) stopped(c); });
+    if (lock) entry.ended = () => child.once('exit', () => {
+      // Git held this file from the start until it was ended, so one written since then is its own. (Windows gives a file the time of creation of an earlier one with that name.) Beside it goes the index of a commit of some files.
+      const folder = path.dirname(lock);
+      const partial = (() => { try { return fs.readdirSync(folder).filter((f) => /^next-index-\d+(\.lock)?$/.test(f)).map((f) => path.join(folder, f)); } catch { return []; } })();
+      for (const file of [lock, ...partial]) try { if (fs.statSync(file).mtimeMs >= started - 1000) fs.rmSync(file); } catch { /* git cleaned up by itself */ }
+    });
   });
 
 const queues = new Map<string, Promise<unknown>>();

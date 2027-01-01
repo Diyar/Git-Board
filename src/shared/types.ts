@@ -7,6 +7,9 @@ export interface Step { from: string; into: string; off?: true }
 export interface Sequence { id: string; name: string; steps: Step[] }
 /** `sequence` is the id of the chosen one; the first counts when it is not set. */
 export interface RepoConfig { id: string; path: string; name: string; remote: string | null; protected: string[]; sequences: Sequence[]; sequence?: string }
+/** A repo in a workspace file. `remote` is the name its sequences use for the remote. */
+export interface SharedRepo { name: string; address: string; remote: string; protected: string[]; sequences: Omit<Sequence, 'id'>[] }
+export interface SharedWorkspace { name: string; repos: SharedRepo[] }
 export interface Workspace { id: string; name: string; repoIds: string[] }
 export interface Prefs {
   autoFetch: boolean;
@@ -219,6 +222,11 @@ export interface Api {
   pickFolder: Action<{ title: string }, string | null>;
   /** Clones a repo into a new folder inside `folder` and puts it on the board. */
   cloneRepo: Action<{ workspaceId: string; address: string; folder: string }, { name: string; problem: string | null }>;
+  /** Saves a file from which someone else can set up this workspace. Repos without a remote are named, because they can't be in it. */
+  saveWorkspaceFile: Action<{ workspaceId: string }, { saved: boolean; without: string[] }>;
+  openWorkspaceFile: Action<{}, SharedWorkspace | null>;
+  /** Puts one repo of a workspace file on the board: the one that is there already, or a new clone. */
+  setUpRepo: Action<{ workspaceId: string; folder: string; repo: SharedRepo }, { name: string; problem: string | null; isNew: boolean }>;
   /** Ends a clone that is still going. */
   stopClone: Action<{ address: string; folder: string }, boolean>;
   /** Makes a new repo and puts it on the board. Without `name`, the folder itself becomes one. */
@@ -237,7 +245,7 @@ export interface Api {
   openEditor: Action<Repo & { path?: string }, void>;
   openTerminal: Action<Repo, void>;
   /** Opens the git host's page for a new pull request. Both are branch names on the repo's remote. */
-  openPullRequest: Action<Repo & { from: string; into: string; title?: string }, void>;
+  openPullRequest: Action<Repo & { from: string; into: string; title?: string; body?: string; /** Pull requests in other repos to link to. */ together?: OnBranch[] }, void>;
   /** Open pull requests of the local branches, with their builds and reviews. */
   pullRequests: Action<Repo, PullRequests>;
   /** Opens the page of a pull request that `pullRequests` listed. */
@@ -283,11 +291,13 @@ export interface Api {
   commitDetail: Action<Repo & { oid: string }, CommitDetail>;
   commitDiff: Action<Repo & { oid: string; path: string; from?: string; how?: DiffHow }, Diff>;
   stashDiff: Action<OnStash & { how?: DiffHow }, Diff>;
+  stashFiles: Action<OnStash, CommitFile[]>;
+  stashFileDiff: Action<OnStash & { path: string; from?: string; how?: DiffHow }, Diff>;
   /** Where a branch was before, or with null where the user was, on any branch. */
   past: Action<Repo & { branch: string | null }, PastSpot[]>;
   commitHelp: Action<Repo, CommitHelp>;
 
-  /** Ends what is waiting for a remote in this repo. False when nothing was. */
+  /** Ends what is waiting for a remote, or a commit whose hooks take long, in this repo. False when nothing was. */
   stopAction: Action<Repo, boolean>;
   setIdentity: Action<Repo & { name: string; email: string }, void>;
   setRemote: Action<Repo & { name: string; address: string }, { status: 'added' | 'changed'; name: string }>;
@@ -325,6 +335,12 @@ export interface Api {
   stashSave: Action<Repo & { message?: string; paths?: string[] }, Status<'stashed'>>;
   stashApply: Action<OnStash, Status<'restored'>>;
   stashPop: Action<OnStash, Status<'restored'>>;
+  /** Brings back some files and keeps the stash. */
+  stashRestoreFiles: Action<OnStash & { paths: string[] }, Status<'restored'>>;
+  /** Sets changes aside in a stash that is marked as discarded. */
+  discard: Asking<Repo & { paths: string[] }, Status<'discarded'>>;
+  /** Deletes the stashes with discarded changes. */
+  dropDiscarded: Asking<Repo, Status<'dropped'> & { count: number }>;
   stashDrop: Asking<OnStash, Status<'dropped'>>;
 
   getAi: Action<{}, AiInfo>;
@@ -333,6 +349,8 @@ export interface Api {
   aiModels: Action<{ provider: ProviderId }, string[]>;
   stopAi: Action<Repo, void>;
   suggestCommit: Action<Repo & { paths: string[]; notes?: string }, CommitSuggestion>;
+  /** One message for several repos. `stopAi` with the first repo ends it. */
+  suggestJoint: Action<{ repos: { repoId: string; paths: string[] }[]; notes?: string }, CommitSuggestion>;
   releaseNotes: Action<Repo & { from: string; into: string }, { text: string }>;
   suggestFix: Action<Repo & { path: string }, FixSuggestion>;
   applyFix: Action<Repo & { path: string; stamp: string; texts: string[] }, MarkResult>;

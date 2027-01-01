@@ -346,3 +346,5 @@ dialog.palette { width: min(620px, calc(100vw - 32px)); margin-top: 12vh; }
 .pick-bar { background: var(--well); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; } .pick-bar .inline { margin: 0; }
 .past { max-height: 50vh; overflow-y: auto; } .compared .grow { min-width: 0; } .compared .mark { margin: 0; }
 button[aria-pressed=true][data-key=pick] { background: var(--fill); color: var(--track); }
+.output { max-height: 50vh; overflow: auto; margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--well); color: var(--ink); font: 0.8571rem/1.5 "Cascadia Code", Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; } .results summary { cursor: pointer; }
+.stash-files { padding-left: 14px; }

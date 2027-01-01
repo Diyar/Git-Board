@@ -1,6 +1,6 @@
-import { ask, asError, toast, openDialog, h, plural } from './ui.js';
+import { ask, asError, complain, toast, openDialog, h, plural } from './ui.js';
 import type { LeftOut } from './parts.js';
-import type { ActivityEntry, AiInfo, Answer, ApiArgs, ApiName, ApiProblem, ApiValue, Board, BoardConfig, CommitDetail, Confirm, Diff, HistoryFilter, HistoryPage, MarkedCommit, Places, PullAllResult, PullRequests, PullResult, RepoAction, RepoState, Run, Side, Step, StepForecast, Tag } from '../shared/types.js';
+import type { CommitFile, ActivityEntry, AiInfo, Answer, ApiArgs, ApiName, ApiProblem, ApiValue, Board, BoardConfig, CommitDetail, Confirm, Diff, HistoryFilter, HistoryPage, MarkedCommit, Places, PullAllResult, PullRequests, PullResult, RepoAction, RepoState, Run, Side, Step, StepForecast, Tag } from '../shared/types.js';
 
 declare global { interface Window { board: Board } }
 
@@ -8,7 +8,7 @@ declare global { interface Window { board: Board } }
 export interface Failed { text: ''; message?: undefined; files?: undefined; local?: undefined }
 /** Something loaded for a panel. `data` is null until the answer arrives. */
 export interface Slot<T> { key: string; data: T | Failed | null }
-export interface Slots { open: Diff; commit: CommitDetail; commitFile: Diff; places: Places; stash: Diff }
+export interface Slots { open: Diff; commit: CommitDetail; commitFile: Diff; places: Places; stash: { files: CommitFile[]; text?: undefined }; stashFile: Diff }
 export type TabName = 'changes' | 'branches' | 'merge' | 'history' | 'stashes';
 /** What the user has open or typed in one repo. */
 export type RepoUi = { [K in keyof Slots]?: Slot<Slots[K]> | null } & {
@@ -181,7 +181,7 @@ export const run = async <K extends RepoAction>(id: string, label: string, name:
     const value = await act(id, label, name, ...([args] as Rest<RepoArgs<K>>));
     if (value !== undefined && value !== null && success) { const text = typeof success === 'function' ? success(value) : success; if (text) toast(text); }
     return value;
-  } catch (e) { toast(asError(e).message, 'error'); return undefined; }
+  } catch (e) { complain(e); return undefined; }
 };
 
 /** What a fetch brought: the branches whose remote copy is now ahead of them. */
@@ -233,7 +233,7 @@ export const switchBranch = (id: string, branch: string, remote = false) => with
 export const resolveRun = (id: string) => withStash((stashFirst) => act(id, 'Starting the merge', 'resolve', { stashFirst }));
 export const startHere = (id: string, args: Omit<RepoArgs<'startHere'>, 'stashFirst'>) => withStash((stashFirst) => act(id, 'Starting', 'startHere', { ...args, stashFirst }));
 export const report = async <T>(promise: Promise<T>, success?: string): Promise<T | undefined> => {
-  try { const v = await promise; if (v !== undefined && success) toast(success); return v; } catch (e) { toast(asError(e).message, 'error'); return undefined; }
+  try { const v = await promise; if (v !== undefined && success) toast(success); return v; } catch (e) { complain(e); return undefined; }
 };
 
 export const describeRun = (r: Run) => {

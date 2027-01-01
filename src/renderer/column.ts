@@ -134,8 +134,8 @@ const branchPanel = (id: string, state: RepoView) => {
     local && requestProblem(id), list);
 };
 
-/** Actions that mostly wait for a remote, by what the column says meanwhile. */
-const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Updating submodules', 'Getting the pull request']);
+/** Actions that mostly wait for a remote or for the checks of a repo, by what the column says meanwhile. */
+const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Updating submodules', 'Getting the pull request', 'Committing', 'Changing the commit', 'Finishing']);
 export const column = (id: string) => {
   const repo = store.config.repos[id];
   const state = store.repos[id];

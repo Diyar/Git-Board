@@ -1,4 +1,4 @@
-import { h, openDialog, asError, toast } from './ui.js';
+import { h, openDialog, asError, complain, toast } from './ui.js';
 import { mayPush } from './push.js';
 import { store, uiOf, act, redrawAll, asSentences, describeRun, selectedIds } from './store.js';
 
@@ -48,7 +48,7 @@ export const updateEverything = async () => {
   const pushed: string[] = [];
   // One at a time, because a protected branch may ask first.
   for (const { id } of ready) {
-    try { const r = await act(id, 'Pushing', 'pushMerged'); if (r) pushed.push(`${r.pushed.join(', ')} in ${store.config.repos[id].name}`); } catch (e) { toast(`${store.config.repos[id].name}: ${asError(e).message}`, 'error'); }
+    try { const r = await act(id, 'Pushing', 'pushMerged'); if (r) pushed.push(`${r.pushed.join(', ')} in ${store.config.repos[id].name}`); } catch (e) { complain(e, store.config.repos[id].name); }
   }
   if (pushed.length) toast(`Pushed ${pushed.join('; ')}.`);
 };

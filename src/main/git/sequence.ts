@@ -3,7 +3,7 @@ import path from 'node:path';
 import { git, fail, messageOf, outputOf } from './run';
 import { filledIn, remembering } from './remembered';
 import { readRefs, readRepo, gitDirOf, readOperation } from './read';
-import { fetch, catchUp, moveBranch, switchTo, type Target } from './actions';
+import { fetch, catchUp, moveBranch, runCommit, switchTo, type Target } from './actions';
 import type { Ref, Run, Status, Step, StepPreview, StepResult } from '../../shared/types';
 
 type Progress = (run: Run) => void;
@@ -141,7 +141,7 @@ const finishMerge = async (repo: Target): Promise<Status<'nothing' | 'merged'>> 
   if (state.state !== 'ok') return fail('NO_REPO', state.message ?? 'The folder was not found.');
   if (state.changes.some((c) => c.kind === 'conflict')) fail('STILL_CONFLICTED', 'Some files still have conflicts. Fix them and mark them resolved first.');
   if (state.operation !== 'merge') return { status: 'nothing' };
-  await git(repo.path, ['commit', '--no-edit'], { env: await remembering(repo) });
+  await runCommit(repo, ['commit', '--no-edit'], { env: await remembering(repo) });
   return { status: 'merged' };
 };
 const continueRun = async (repo: Target, state: Run, { onProgress = () => {} }: { onProgress?: Progress } = {}) => {

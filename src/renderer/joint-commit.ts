@@ -1,5 +1,8 @@
-import { h, plural, openDialog, asError, toast } from './ui.js';
-import { store, uiOf, act, redraw, selectedIds, clearCommit } from './store.js';
+import { h, button, plural, openDialog, asError, problemText, toast } from './ui.js';
+import { pickCoAuthors } from './commit-tools.js';
+import { withCoAuthors } from './co-authors.js';
+import { openSettings } from './settings.js';
+import { store, uiOf, act, api, redraw, selectedIds, clearCommit } from './store.js';
 import { partsOf } from './parts.js';
 import { KIND } from './work.js';
 
@@ -28,8 +31,26 @@ export const commitTogether = async () => {
     return h('section', {}, h('label', { class: 'check' }, all, h('h3', { dir: 'auto' }, r.name), count),
       h('ul', { class: 'joint-files' }, r.files.map((f, i) => h('li', {}, h('label', { class: 'check' }, boxes[i], h('span', { class: `kind ${f.kind}` }, KIND[f.kind]), h('span', { class: 'path', dir: 'auto' }, f.path), partly[f.path] && h('span', { class: 'soft' }, 'Only the parts you ticked'))))));
   };
-  const ok = await openDialog({ title: 'Commit in several repos', action: 'Commit', wide: true, body: [...repos.map(section), left.length > 0 && h('p', { class: 'soft' }, `Not included. ${left.join(' ')}`), h('label', { class: 'field' }, 'Message for every commit', message)],
-    submit: () => { if (!repos.some((r) => r.chosen.size)) throw new Error('Tick at least one file.'); if (!message.value.trim()) throw new Error('Write a commit message first.'); return true; } });
+  const state = h('span', { class: 'soft grow', role: 'status' });
+  let asking: string | null = null;
+  const stopAsking = () => { if (asking) api('stopAi', { repoId: asking }); };
+  const write = button('Write with AI', async () => {
+    if (asking) { stopAsking(); return; }
+    if (store.ai.provider === 'none') { openSettings('AI'); return; }
+    const wanted = repos.filter((r) => r.chosen.size).map((r) => ({ repoId: r.id, paths: [...r.chosen] }));
+    if (!wanted.length) { state.textContent = 'Tick at least one file first.'; return; }
+    asking = wanted[0].repoId; write.textContent = 'Stop AI'; state.textContent = 'Writing'; message.disabled = true;
+    try {
+      const r = await api('suggestJoint', { repos: wanted, notes: message.value });
+      message.value = r.message;
+      state.textContent = [r.notSent.length && `Not sent, because they may hold secrets: ${r.notSent.join(', ')}.`, r.shortened.length && `Too long to send in full: ${r.shortened.join(', ')}.`].filter(Boolean).join(' ') || 'Check it before you commit.';
+    } catch (e) { const problem = asError(e); state.textContent = problem.code === 'AI_STOPPED' ? '' : problem.message; }
+    asking = null; write.textContent = 'Write with AI'; message.disabled = false;
+  }, { class: 'i-ai', title: 'Suggest one message for the ticked files of every repo. Anything you typed is used as a hint.' });
+  const together = button('Add co-authors', async () => { const people = await pickCoAuthors(repos.filter((r) => r.chosen.size).map((r) => r.id)); if (people) message.value = withCoAuthors(message.value, people); });
+  const ok = await openDialog({ title: 'Commit in several repos', action: 'Commit', wide: true, body: [...repos.map(section), left.length > 0 && h('p', { class: 'soft' }, `Not included. ${left.join(' ')}`), h('label', { class: 'field' }, 'Message for every commit', message), h('div', { class: 'row' }, write, together, state)],
+    submit: () => { if (!repos.some((r) => r.chosen.size)) throw new Error('Tick at least one file.'); if (!message.value.trim()) throw new Error('Write a commit message first.'); if (asking) throw new Error('Wait for the AI, or stop it first.'); return true; } });
+  stopAsking();
   if (!ok) return;
   const results = await Promise.all(repos.filter((r) => r.chosen.size).map(async (r) => {
     const paths = [...r.chosen];
@@ -41,5 +62,5 @@ export const commitTogether = async () => {
     } catch (e) { return { name: r.name, good: false, text: asError(e).message }; }
   }));
   if (results.every((r) => r.good)) { toast(`Committed in ${results.map((r) => r.name).join(', ')}.`); return; }
-  await openDialog({ title: 'Commit in several repos', cancel: 'Close', body: h('ul', { class: 'results' }, results.map((r) => h('li', { class: r.good ? 'ok' : 'error' }, h('b', {}, r.name), h('span', {}, r.text)))) });
+  await openDialog({ title: 'Commit in several repos', cancel: 'Close', body: h('ul', { class: 'results' }, results.map((r) => h('li', { class: r.good ? 'ok' : 'error' }, h('b', {}, r.name), problemText(r.text)))) });
 };

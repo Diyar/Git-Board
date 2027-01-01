@@ -1,4 +1,4 @@
-import { h, openDialog, asError } from './ui.js';
+import { h, openDialog, asError, problemText } from './ui.js';
 import { store, selectedIds } from './store.js';
 import type { RepoState, RepoView } from '../shared/types.js';
 
@@ -11,7 +11,7 @@ export const inSelected = async (title: string, action: (id: string, state: Repo
   const rows = await Promise.all(ids.map(async (id) => {
     try { return [id, 'ok', (await action(id, store.repos[id])) || 'Cancelled'] as const; } catch (problem) { const e = asError(problem); return [id, e.skip ? 'skipped' : 'error', e.message] as const; }
   }));
-  await openDialog({ title, cancel: 'Close', body: h('ul', { class: 'results' }, rows.map(([id, kind, text]) => h('li', { class: kind }, h('b', {}, store.config.repos[id].name), h('span', {}, text)))) });
+  await openDialog({ title, cancel: 'Close', body: h('ul', { class: 'results' }, rows.map(([id, kind, text]) => h('li', { class: kind }, h('b', {}, store.config.repos[id].name), problemText(text)))) });
 };
 /** The copy of a branch on the remote that a repo fetches from. */
 export const onRemoteOf = (id: string, state: RepoView, name: string) => state.remoteBranches.find((b) => b.remote === store.config.repos[id].remote && b.short === name);

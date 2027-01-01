@@ -26,11 +26,14 @@ export const requestInEach = async () => {
   });
   if (!rows.length) { toast('None of the ticked repos has a branch on a remote to merge into.', 'error'); return; }
   const title = h('input', { type: 'text' });
+  const body = h('textarea', { rows: 4, dir: 'auto', maxlength: '3000' });
+  const link = h('input', { type: 'checkbox', checked: true });
   const chosen = () => rows.filter((r) => r.on.checked);
   const ok = await openDialog({ title: 'Pull requests in several repos', action: 'Push and open pages', wide: true, body: [
     h('p', { class: 'soft' }, 'Opens one page per repo in your browser. Branches with commits that are not on the remote are pushed first. Nothing is created until you confirm it on each page.'),
     h('ul', { class: 'each-repo' }, rows.map((r) => h('li', {}, h('label', { class: 'check' }, r.on, h('b', { dir: 'auto' }, r.name)), r.from, h('span', {}, 'into'), r.into))),
-    h('label', { class: 'field' }, 'Title (optional)', title, h('small', {}, 'Filled in on GitHub and GitLab. Use the same one to keep them together.')),
+    h('label', { class: 'field' }, 'Title (optional)', title, h('small', {}, 'Filled in on GitHub and GitLab, like the description.')),
+    h('label', { class: 'field' }, 'Description (optional)', body), rows.length > 1 && h('label', { class: 'check' }, link, 'Link them to each other in the description, by repo name'),
     left.length > 0 && h('p', { class: 'soft' }, `Not included. ${left.join(' ')}`)],
   submit: () => { if (!chosen().length) throw new Error('Tick at least one repo.'); const same = chosen().find((r) => r.from.value === r.into.value); if (same) throw new Error(`Choose two different branches in ${same.name}.`); return true; } });
   if (!ok) return;
@@ -40,7 +43,7 @@ export const requestInEach = async () => {
   await inSelected('Pull requests', async (id) => {
     const r = wanted.find((x) => x.id === id)!;
     if (outgoing.includes(r) && !(await act(id, 'Pushing', 'push', { branch: r.from.value }))) return false;
-    await api('openPullRequest', { repoId: id, from: r.from.value, into: r.into.value, title: title.value });
+    await api('openPullRequest', { repoId: id, from: r.from.value, into: r.into.value, title: title.value, body: body.value, together: link.checked ? wanted.map((x) => ({ repoId: x.id, branch: x.from.value })) : [] });
     return `${outgoing.includes(r) ? 'Pushed and opened' : 'Opened'} the page for ${r.from.value} into ${r.into.value}`;
   }, wanted.map((r) => r.id));
 };

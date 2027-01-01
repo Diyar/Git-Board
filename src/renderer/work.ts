@@ -1,5 +1,6 @@
-import { h, button, ago, plural, askText, ask, openMenu, asError, toast, type Child } from './ui.js';
-import { commitMenu } from './commit-tools.js';
+import { h, button, ago, plural, askText, ask, openMenu, asError, complain, toast, type Child } from './ui.js';
+import { commitMenu, discard } from './commit-tools.js';
+import { isDiscarded } from './discarded.js';
 import { store, uiOf, api, act, run, report, redraw, clearCommit, pull, editorName, startHere, type RepoUi, type Slot, type Slots, type TabName } from './store.js';
 import { branchOptions, runNotice, sequencePanel } from './sequence.js';
 import { diffView } from './diff.js';
@@ -84,7 +85,7 @@ const tryCommit = async (id: string, work: () => Promise<unknown>, success: stri
   const ui = uiOf(id);
   try { await work(); toast(success); return true; } catch (problem) {
     const e = asError(problem);
-    toast(e.message, 'error');
+    complain(e);
     if (e.code === 'BLOCKS_CHANGED') { for (const p of ui.left.keys()) ui.skip.add(p); ui.left.clear(); ui.open = null; redraw(id); }
     return false;
   }
@@ -114,6 +115,7 @@ const changesTab = (id: string, state: RepoView) => {
       part && h('span', { class: 'soft' }, `${part.all.length - part.off.size} of ${part.all.length} changed lines`),
       c.kind !== 'deleted' && button('Open', () => report(api('openEditor', { repoId: id, path: c.path })), { class: 'quiet', title: `Open in ${editorName()}`, 'aria-label': `Open ${c.path} in ${editorName()}` }),
       c.untracked && button('Ignore', ignoreMenu(id, c.path), { class: 'quiet', disabled: busy, title: 'Leave it out of git with a line in .gitignore', 'aria-label': `Ignore ${c.path}`, 'data-key': `ignore-${c.path}` }),
+      !merging && c.kind !== 'conflict' && !state.head.unborn && button('Discard', () => discard(id, [c.path]), { class: 'quiet', disabled: busy, title: 'Take these changes out. They are kept under Stashes until you delete them there.', 'aria-label': `Discard the changes in ${c.path}`, 'data-key': `discard-${c.path}` }),
       c.kind === 'conflict' && !filled(c) && fixButton(id, c.path, busy),
       filled(c) && button('Start over', async () => { if (await run(id, 'Starting over', 'startOver', { path: c.path })) { ui.open = null; redraw(id); } }, { disabled: busy, title: 'Bring the conflict back and forget the remembered fix' }),
       c.kind === 'conflict' && button('Keep one version', keepMenu(id, state, c.path), { disabled: busy, title: 'Settle the whole file with one of its two versions', 'aria-haspopup': 'menu', 'data-key': `keep-${c.path}` }),
@@ -164,7 +166,7 @@ const changesTab = (id: string, state: RepoView) => {
           const r = await askText({ title: some ? `Stash ${plural(ticked.length, 'ticked file')}` : 'Stash all changes', label: 'Name (optional)', action: 'Stash changes', required: false,
             hint: some ? `Sets the ticked files aside${ui.left.size ? ', whole, also those of which you ticked only parts' : ''}. The others stay. Bring them back from the Stashes tab.` : 'Sets every change aside, including new files. Bring them back from the Stashes tab.' });
           if (r) run(id, 'Stashing', 'stashSave', { message: r.text, paths }, 'Changes stashed.');
-        }, { disabled: busy || !files.length }), fixLast()], button('⋯', commitMenu(id), { class: 'quiet more', 'aria-label': 'Help with the message', title: 'Co-authors and template', 'aria-haspopup': 'menu', 'data-key': 'commit-menu' }))));
+        }, { disabled: busy || !files.length }), fixLast()], button('⋯', commitMenu(id, ticked.map((c) => c.path)), { class: 'quiet more', 'aria-label': 'More for the ticked files', title: 'Co-authors, template and discard', 'aria-haspopup': 'menu', 'data-key': 'commit-menu' }))));
 };
 
 const PLACE: Record<PlaceStatus, string> = { has: 'Has it', copy: 'Has it as a copy', remote: 'On the remote, not pulled yet', missing: 'Doesn’t have it' };
@@ -339,10 +341,19 @@ const stashesTab = (id: string, state: RepoView) => {
   const ui = uiOf(id);
   const busy = !!store.busy[id];
   if (!state.stashes.length) return h('div', { class: 'panel' }, h('p', { class: 'empty' }, 'No stashes. Use “Stash all” under Changes to set work aside.'));
-  return h('div', { class: 'panel' }, h('ul', { class: 'file-list', 'data-scroll': 'stashes' }, state.stashes.map((s) => h('li', {},
-    button([h('span', { class: 'path', dir: 'auto' }, s.message), h('span', { class: 'soft' }, ago(s.date))],
-      () => { if (ui.stash?.key === s.oid) { ui.stash = null; redraw(id); } else load(id, 'stash', s.oid, () => api('stashDiff', { repoId: id, oid: s.oid })); }, { class: 'file' }),
-    ui.stash?.key === s.oid && diffView(ui.stash.data, { again: (how) => api('stashDiff', { repoId: id, oid: s.oid, how }) }),
+  const discarded = state.stashes.filter(isDiscarded).length;
+  const files = (oid: string) => {
+    if (!ui.stash?.data) return h('p', { class: 'empty' }, 'Loading');
+    return h('ul', { class: 'stash-files' }, ui.stash.data.files?.map((f) => { const key = `${oid} ${f.path}`; const isOpen = ui.stashFile?.key === key; const args = { repoId: id, oid, path: f.path, from: f.from }; return h('li', {}, h('div', { class: 'file-row' },
+      button([h('span', { class: `kind ${f.kind}` }, KIND[f.kind]), h('span', { class: 'path', dir: 'auto', title: f.path }, f.from ? `${f.path} (was ${f.from})` : f.path)], () => { if (isOpen) { ui.stashFile = null; redraw(id); } else load(id, 'stashFile', key, () => api('stashFileDiff', args)); }, { class: 'file', 'aria-expanded': String(isOpen), 'data-key': `stashed-${f.path}` }),
+      button('Restore file', () => run(id, 'Restoring', 'stashRestoreFiles', { oid, paths: [f.path] }, `Restored ${f.path}. The stash was kept.`), { class: 'quiet', disabled: busy || !!state.operation, 'aria-label': `Restore ${f.path}`, 'data-key': `restore-${f.path}` })),
+      isOpen && diffView(ui.stashFile!.data, { path: f.path, again: (how) => api('stashFileDiff', { ...args, how }) })); }));
+  };
+  return h('div', { class: 'panel' }, discarded > 0 && h('div', { class: 'row' }, h('span', { class: 'soft grow' }, `${plural(discarded, 'stash', 'stashes')} of discarded changes`), button('Delete discarded', () => run(id, 'Deleting', 'dropDiscarded', {}, (v) => `Deleted ${plural(v.count, 'stash', 'stashes')} of discarded changes.`), { class: 'danger-text', disabled: busy, 'data-key': 'drop-discarded' })),
+    h('ul', { class: 'file-list', 'data-scroll': 'stashes' }, state.stashes.map((s) => h('li', {},
+    button([isDiscarded(s) && h('span', { class: 'kind deleted' }, 'Discarded'), h('span', { class: 'path', dir: 'auto' }, isDiscarded(s) ? s.message.replace(/^On ([^:]+): Discarded: /, '$1: ') : s.message), h('span', { class: 'soft' }, ago(s.date))],
+      () => { if (ui.stash?.key === s.oid) { ui.stash = null; redraw(id); } else load(id, 'stash', s.oid, async () => ({ files: await api('stashFiles', { repoId: id, oid: s.oid }) })); }, { class: 'file', 'aria-expanded': String(ui.stash?.key === s.oid), 'data-key': `stash-${s.index}` }),
+    ui.stash?.key === s.oid && files(s.oid),
     h('div', { class: 'row' },
       button('Restore', () => run(id, 'Restoring', 'stashPop', { oid: s.oid }, 'Changes restored.'), { disabled: busy, title: 'Bring the changes back and remove the stash' }),
       button('Restore and keep', () => run(id, 'Restoring', 'stashApply', { oid: s.oid }, 'Changes restored. The stash was kept.'), { disabled: busy }),

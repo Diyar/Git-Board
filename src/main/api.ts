@@ -7,6 +7,8 @@ import * as sequence from './git/sequence';
 import { history } from './git/history';
 import { forecast } from './git/forecast';
 import { places, bring } from './git/places';
+import { restoreStashFiles, stashFileDiff, stashFileList } from './git/stash-files';
+import { alreadyAt, fitSequences, readShared, sameAddress, shareRepo, writeShared } from './workspace-file';
 import { startHere } from './git/start-here';
 import { keepSide } from './git/keep-side';
 import { pastOf } from './git/past';
@@ -28,7 +30,7 @@ import { initRepo, readSetup, setIdentity, setRemote, submodules, updateSubmodul
 import { addWorktree, findWorktree, removeWorktree, worktrees } from './git/worktrees';
 import { blame } from './git/blame';
 import { findCommits } from './git/find';
-import { commitUrl, pullRequestUrl } from './pull-request';
+import { commitUrl, describeTogether, pullRequestUrl, requestsUrl } from './pull-request';
 import { isKnownHost, loginFor, pullRequests, requestRef, type Request } from './hosts';
 import { discover } from './discover';
 import { noUpdates, RELEASES, type Updates } from './update';
@@ -186,6 +188,31 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       config.addRepo(workspaceId, repo);
       return { name: repo.name, problem };
     },
+    saveWorkspaceFile: async ({ workspaceId }) => {
+      const ws = config.workspace(workspaceId);
+      const without: string[] = [];
+      const repos = (await Promise.all(ws.repoIds.map(async (id) => { try { return shareRepo(config.repo(id), await addressOf(target(id))); } catch { without.push(config.repo(id).name); return null; } }))).filter((x) => x !== null);
+      if (!repos.length) fail('NO_REMOTE', 'None of these repos has a remote, so nobody else could get them.');
+      const file = await dialogs.saveFile(`${ws.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')}.git-board.json`);
+      if (file) writeShared(file, { name: ws.name, repos });
+      return { saved: !!file, without };
+    },
+    openWorkspaceFile: async () => { const file = await dialogs.openFile(); return file ? readShared(file) : null; },
+    setUpRepo: async ({ workspaceId, folder, repo: shared }) => {
+      config.workspace(workspaceId);
+      for (const known of Object.values(config.data.repos)) {
+        const address = await addressOf(target(known.id)).catch(() => null);
+        if (address && sameAddress(address, shared.address)) { config.addRepo(workspaceId, known); return { name: known.name, problem: null, isNew: false }; }
+      }
+      const there = await alreadyAt(folder, shared.address);
+      const place = there ?? await clone(shared.address, folder, (text) => emit('cloning', { address: shared.address, text }));
+      const problem = there ? null : await cloneSubmodules(place);
+      const entry = await toEntry(place);
+      const sequences = await fitSequences(place, entry.remote, shared);
+      const repo = config.addRepo(workspaceId, { ...entry, name: shared.name, protected: [...new Set([...entry.protected, ...shared.protected])] });
+      config.updateRepo(repo.id, { sequences });
+      return { name: repo.name, problem, isNew: !there };
+    },
     stopClone: ({ address, folder }) => stop(cloneKey(address, folder)),
     initRepo: async ({ workspaceId, folder, name }) => {
       config.workspace(workspaceId);
@@ -223,14 +250,15 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       await dialogs.openEditor(config.data.prefs.editor, repo, file, config.data.prefs.editorProgram);
     },
     openTerminal: ({ repoId }) => dialogs.openTerminal(config.repo(repoId).path),
-    openPullRequest: async ({ repoId, from, into, title }) => {
+    openPullRequest: async ({ repoId, from, into, title, body = '', together = [] }) => {
       const { path: repoPath, remote } = config.repo(repoId);
       if (!remote) return fail('NO_REMOTE', 'This repo has no remote.');
       if (from === into) fail('SAME', 'Choose two different branches.');
       const refs = await read.readRefs(repoPath);
       for (const name of [from, into]) if (!refs.some((r) => r.ref === `refs/remotes/${remote}/${name}`)) fail('NO_BRANCH', `“${name}” is not on the remote yet. Push it first.`);
       const address = (await git(repoPath, ['remote', 'get-url', remote], { quiet: true })).stdout.trim();
-      await dialogs.openLink(pullRequestUrl(address, from, into, title?.trim()) ?? fail('NO_HOST', 'Git Board knows the pull request pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.'));
+      const others = await Promise.all(together.filter((x) => x.repoId !== repoId).map(async (x) => { const url = requestsUrl(await addressOf(target(x.repoId)), x.branch); return url ? [{ name: config.repo(x.repoId).name, url }] : []; }));
+      await dialogs.openLink(pullRequestUrl(address, from, into, title?.trim(), describeTogether(String(body).slice(0, 3000), others.flat())) ?? fail('NO_HOST', 'Git Board knows the pull request pages of Azure DevOps, GitHub, GitLab and Bitbucket. This remote is somewhere else.'));
     },
     pullRequests: async ({ repoId }) => {
       const repo = target(repoId);
@@ -307,6 +335,8 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     commitDetail: ({ repoId, oid }) => read.commitDetail(config.repo(repoId).path, checkOid(oid)),
     commitDiff: ({ repoId, oid, path: file, from, how }) => read.commitDiff(config.repo(repoId).path, checkOid(oid), file, from, how),
     stashDiff: ({ repoId, oid, how }) => read.stashDiff(config.repo(repoId).path, { oid: checkOid(oid) }, how),
+    stashFiles: ({ repoId, oid }) => stashFileList(config.repo(repoId).path, checkOid(oid)),
+    stashFileDiff: ({ repoId, oid, path: file, from, how }) => stashFileDiff(config.repo(repoId).path, checkOid(oid), file, from, how),
     past: ({ repoId, branch }) => pastOf(config.repo(repoId).path, branch),
     commitHelp: ({ repoId }) => commitHelp(config.repo(repoId).path),
 
@@ -404,6 +434,11 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     stashSave: ({ repoId, message, paths }) => act(repoId, async (r) => actions.stashSave(r, message, paths && ((await read.readRepo(r.path)).changes ?? []).filter((c) => paths.includes(c.path)))),
     stashApply: ({ repoId, oid }) => act(repoId, async (r) => actions.stashApply(r, await findStash(r.path, oid))),
     stashPop: ({ repoId, oid }) => act(repoId, async (r) => actions.stashPop(r, await findStash(r.path, oid))),
+    stashRestoreFiles: ({ repoId, oid, paths }) => act(repoId, async (r) => restoreStashFiles(r, await findStash(r.path, oid), paths)),
+    discard: ({ repoId, paths, confirmed }) => confirmed ? act(repoId, async (r) => actions.discard(r, ((await read.readRepo(r.path)).changes ?? []).filter((c) => paths.includes(c.path))))
+      : confirm(paths.length > 1 ? `Discard the changes in ${paths.length} files?` : 'Discard the changes in this file?', `${paths.slice(0, 6).join(', ')}${paths.length > 6 ? ` and ${paths.length - 6} more` : ''} ${paths.length > 1 ? 'go' : 'goes'} back to the last commit, and new files are taken away. What you discard is kept under Stashes until you delete it there.`, 'Discard'),
+    dropDiscarded: async ({ repoId, confirmed }) => confirmed ? act(repoId, actions.dropDiscarded)
+      : confirm(`Delete ${(await read.stashes(config.repo(repoId).path)).filter(actions.isDiscarded).length} discarded changes for good?`, 'Only what you discarded is deleted. Your other stashes stay. This can’t be undone.', 'Delete discarded'),
     stashDrop: ({ repoId, oid, confirmed }) => confirmed ? act(repoId, async (r) => actions.stashDrop(r, await findStash(r.path, oid)))
       : confirm('Delete this stash?', 'The changes saved in it will be lost.', 'Delete stash'),
 
@@ -425,6 +460,10 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       const changes = ((await read.readRepo(repoPath)).changes ?? []).filter((c) => paths.includes(c.path));
       return assist.commitMessage({ repoPath, changes, notes, generate });
     }),
+    suggestJoint: ({ repos, notes }) => withAi(repos[0]?.repoId ?? fail('NO_FILES', 'Tick at least one file first.'), async (generate) => assist.jointMessage({ notes, generate, repos: await Promise.all(repos.map(async ({ repoId, paths }) => {
+      const { path: repoPath, name } = config.repo(repoId);
+      return { name, repoPath, changes: ((await read.readRepo(repoPath)).changes ?? []).filter((c) => paths.includes(c.path)) };
+    })) })),
     releaseNotes: ({ repoId, from, into }) => withAi(repoId, (generate) => assist.releaseNotes({ repoPath: config.repo(repoId).path, from, into, generate })),
     suggestFix: ({ repoId, path: file }) => withAi(repoId, (generate) => assist.suggestFix({ repoPath: config.repo(repoId).path, file, generate })),
     applyFix: ({ repoId, path: file, stamp, texts }) => act(repoId, async (r) => {
