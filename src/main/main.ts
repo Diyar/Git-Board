@@ -27,6 +27,9 @@ const mac = process.platform === 'darwin';
 if (mac) process.env.PATH = [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':');
 const automated = !!process.env.GIT_BOARD_DATA;
 const identity = identityOf({ exe: process.execPath, root, packaged: app.isPackaged, dev: isDev });
+const keepEntry = () => { if (windows && !automated) keepStartEntry(shell, path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs'), identity); };
+/** Dev mode and the normal app share Electron's entry, so the other one may have changed it since the start. */
+const newNotification = (options: Electron.NotificationConstructorOptions) => { if (!app.isPackaged) keepEntry(); return new Notification(options); };
 let win: BrowserWindow | null = null;
 const emit: Emit = (name, data) => { if (win && !win.isDestroyed()) win.webContents.send('event', name, data); };
 const first = (result: Electron.OpenDialogReturnValue) => (result.canceled ? null : result.filePaths[0]);
@@ -45,7 +48,7 @@ const dialogs: Dialogs = {
   copyText: (text) => clipboard.writeText(text),
   notify: (title, body) => {
     if (automated || !win || win.isDestroyed() || win.isFocused()) return; // it is already on screen
-    const note = new Notification({ title, body });
+    const note = newNotification({ title, body });
     shownNotes.add(note);
     note.on('click', showWindow);
     for (const end of ['click', 'close', 'failed'] as const) note.on(end as 'close', () => shownNotes.delete(note));
@@ -104,7 +107,7 @@ const createWindow = () => {
     const told = path.join(app.getPath('userData'), 'tray-explained');
     if (automated || fs.existsSync(told)) return;
     fs.writeFileSync(told, '');
-    new Notification({ title: 'Git Board is still running', body: mac ? 'It keeps checking for new commits. To close it, choose Quit in the Git Board menu.' : 'It keeps checking for new commits. To close it, right-click its icon beside the clock and choose Quit.' }).show();
+    newNotification({ title: 'Git Board is still running', body: mac ? 'It keeps checking for new commits. To close it, choose Quit in the Git Board menu.' : 'It keeps checking for new commits. To close it, right-click its icon beside the clock and choose Quit.' }).show();
   });
   win.on('page-title-updated', (e) => e.preventDefault());
   if (isDev) {
@@ -124,7 +127,7 @@ else {
   app.on('activate', showWindow); // a click on the Dock icon
   app.setAppUserModelId(identity.id);
   app.whenReady().then(() => {
-    if (windows && !automated) keepStartEntry(shell, path.join(app.getPath('appData'), 'Microsoft/Windows/Start Menu/Programs'), identity);
+    keepEntry();
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
     const config = new Config(path.join(app.getPath('userData'), 'settings.json'));
     let { startup } = config.data.prefs;
