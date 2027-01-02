@@ -40,6 +40,17 @@ test('pushing a protected branch asks first, then goes ahead when confirmed', as
   await ok('push', { repoId: ids[0], branch: 'main', confirmed: true });
   assert.equal(tip(bare, 'main'), tip(repo, 'main'));
 });
+test('deleting a branch offers its copy on the remote, but not of a protected or default branch', async () => {
+  const { repo, bare } = makeRemoteSetup(['dev', 'kept', 'start', 'here']);
+  sh(repo, 'branch', 'solo'); sh(repo, 'switch', '-q', 'here'); sh(repo, 'remote', 'set-head', 'origin', 'start');
+  const { ok, asks, refused, config, ids: [repoId] } = await setup(repo); config.updateRepo(repoId, { protected: ['kept'] });
+  const offered = async (branch: string) => (await asks('deleteBranch', { repoId, branch })).option?.name;
+  assert.deepEqual(await Promise.all(['dev', 'kept', 'start', 'solo'].map(offered)), ['onRemote', undefined, undefined, undefined]);
+  assert.equal(await refused('deleteBranch', { repoId, branch: 'kept', onRemote: true, confirmed: true }), 'PROTECTED');
+  await ok('deleteBranch', { repoId, branch: 'dev', onRemote: true, confirmed: true });
+  assert.throws(() => tip(bare, 'refs/heads/dev')); assert.ok(tip(bare, 'refs/heads/kept'));
+  await ok('undo', { repoId, confirmed: true }); assert.ok(tip(repo, 'refs/heads/dev'));
+});
 test('merging into a protected branch asks first', async () => {
   const { repo } = makeRemoteSetup(['dev']); const { asks, ids } = await setup(repo);
   assert.ok(await asks('runSequence', { repoId: ids[0], steps: [{ from: 'refs/heads/dev', into: 'refs/heads/main' }] }));

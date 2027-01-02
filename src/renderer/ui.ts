@@ -1,4 +1,4 @@
-import type { Diff } from '../shared/types.js';
+import type { ConfirmOption, Diff } from '../shared/types.js';
 
 /** Anything that can go inside an element. Empty values are left out, so `condition && h(…)` works. */
 export type Child = Node | string | number | null | undefined | false | Child[];
@@ -104,11 +104,16 @@ export const openDialog = <T = boolean>({ title, body, action, danger = false, s
       action && h('button', { type: 'submit', class: danger ? 'danger' : 'primary' }, action))));
   document.body.append(dialog);
   dialog.showModal();
-  (dialog.querySelector<HTMLElement>('input[type=radio]:checked') ?? dialog.querySelector<HTMLElement>('input:not([type=checkbox]), select, .primary'))?.focus();
+  (dialog.querySelector<HTMLElement>('input[type=radio]:checked') ?? dialog.querySelector<HTMLElement>('input:not([type=checkbox]), select, .primary') ?? (danger ? dialog.querySelector<HTMLElement>('.dialog-actions button') : null))?.focus();
 });
 /** Closes the dialog that holds this element, as its Cancel button would. */
 export const closeDialog = (inside: HTMLElement) => inside.closest('dialog')?.dispatchEvent(new Event('cancel', { cancelable: true }));
 export const ask = ({ title, message, action, danger = false }: { title: string; message: string; action: string; danger?: boolean }) => openDialog({ title, body: h('p', {}, message), action, danger });
+/** Like `ask`, with a checkbox that starts unticked. Resolves with whether it was ticked, or null when dismissed. */
+export const askWithOption = ({ title, message, action, danger = false, option }: { title: string; message: string; action: string; danger?: boolean; option: ConfirmOption }) => {
+  const box = h('input', { type: 'checkbox' });
+  return openDialog({ title, action, danger, body: [h('p', {}, message), h('div', {}, h('label', { class: 'check' }, box, option.label), h('small', {}, option.hint))], submit: () => ({ ticked: box.checked }) });
+};
 export const askText = ({ title, label, value = '', action, hint, required = true }: { title: string; label: string; value?: string; action: string; hint?: string; required?: boolean }) => {
   const input = h('input', { type: 'text', value, spellcheck: 'false' });
   return openDialog({ title, action, body: h('label', { class: 'field' }, label, input, hint && h('small', {}, hint)),

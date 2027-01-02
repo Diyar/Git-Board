@@ -87,7 +87,7 @@ const localMenu = (id: string, state: RepoView, b: Branch) => (e: OnMenu) => {
     { label: 'Copy name', run: async () => { await report(api('copyText', { text: b.name })); toast(`Copied ${b.name}.`); } },
     { label: 'Where it was before', run: () => showPast(id, b.name, newBranch) },
     { label: 'Rename branch', run: () => renameBranch(id, b.name) },
-    { label: 'Delete branch', danger: true, disabled: b.current, run: () => run(id, 'Deleting', 'deleteBranch', { branch: b.name }, `Deleted ${b.name}.`) },
+    { label: 'Delete branch', danger: true, disabled: b.current, run: () => run(id, 'Deleting', 'deleteBranch', { branch: b.name }, (v) => `Deleted ${b.name}${v.onRemote ? ', also on the remote' : ''}.`) },
   ]);
 };
 const remoteMenu = (id: string, b: RemoteBranch) => (e: OnMenu) => openMenu(e.currentTarget, [
@@ -135,7 +135,7 @@ const branchPanel = (id: string, state: RepoView) => {
 };
 
 /** Actions that mostly wait for a remote or for the checks of a repo, by what the column says meanwhile. */
-const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Updating submodules', 'Getting the pull request', 'Committing', 'Changing the commit', 'Finishing']);
+const CAN_STOP = new Set(['Fetching', 'Pulling', 'Pulling all branches', 'Pushing', 'Pushing the tag', 'Deleting', 'Updating submodules', 'Getting the pull request', 'Committing', 'Changing the commit', 'Finishing']);
 export const column = (id: string) => {
   const repo = store.config.repos[id];
   const state = store.repos[id];

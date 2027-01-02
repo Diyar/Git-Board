@@ -40,7 +40,7 @@ import type { Config } from './config';
 import type { Picked, Target } from './git/actions';
 import type { Generate, Providers } from './ai/providers';
 import type { KeyStore } from './ai/keys';
-import type { Answer, ApiName, Branch, Change, Confirm, Emit, Handlers, Prefs, ProviderId, PullRequest, Run } from '../shared/types';
+import type { Answer, ApiName, Branch, Change, Confirm, ConfirmOption, Emit, Handlers, Prefs, ProviderId, PullRequest, Run } from '../shared/types';
 
 export interface Dialogs {
   pickFolder(title: string): Promise<string | null>;
@@ -105,7 +105,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     if (await problemWith(config.repo(id).path, entry)) { if (undos.get(id)?.at(-1) === entry) { undos.delete(id); keepUndos(); } return null; }
     return entry;
   };
-  const confirm = (title: string, message: string, action: string): Confirm => ({ confirm: { title, message, action } });
+  const confirm = (title: string, message: string, action: string, option?: ConfirmOption): Confirm => ({ confirm: { title, message, action, option } });
   const protectedIn = (id: string, names: string[]) => [...new Set(names)].filter((n) => config.repo(id).protected.includes(n));
   /** Branches that cleaning up must leave alone: protected ones and those a merge sequence uses. */
   const needed = (id: string) => [...new Set([...config.repo(id).protected, ...config.repo(id).sequences.flatMap((s) => s.steps.flatMap((x) => [x.from, x.into])).filter((r) => r.startsWith('refs/heads/')).map((r) => r.slice(11))])];
@@ -425,8 +425,17 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       if (!(await findChange(r.path, file)).untracked) fail('TRACKED', 'Git already keeps track of that file, so ignoring it has no effect.');
       return ignore(r, file, what);
     }),
-    deleteBranch: ({ repoId, branch, confirmed }) => confirmed ? undoable(repoId, 'Delete branch', (r) => actions.deleteBranch(r, branch))
-      : confirm(`Delete “${branch}”?`, 'This deletes the local branch only. Its copy on the remote stays.', 'Delete branch'),
+    deleteBranch: async ({ repoId, branch, onRemote, confirmed }) => {
+      const isProtected = protectedIn(repoId, [branch]).length > 0;
+      if (confirmed) {
+        if (onRemote && isProtected) fail('PROTECTED', `“${branch}” is protected, so its copy on the remote stays. Nothing was deleted.`);
+        return undoable(repoId, 'Delete branch', (r) => actions.deleteBranch(r, branch, { onRemote: onRemote === true }));
+      }
+      const title = `Delete “${branch}”?`;
+      if (isProtected || !(await actions.remoteCopy(target(repoId), branch))) return confirm(title, 'This deletes the local branch only. Its copy on the remote stays.', 'Delete branch');
+      return confirm(title, 'This deletes the local branch. Its copy on the remote stays, unless you tick the box.', 'Delete branch',
+        { name: 'onRemote', label: `Also delete it on the remote (${config.repo(repoId).remote})`, hint: 'It is then gone there for everyone. Undo brings back only the local branch, which you can push again.' });
+    },
     deleteBranches: ({ repoId, branches }) => {
       const keep = branches.filter((b) => needed(repoId).includes(b));
       if (keep.length) fail('NEEDED', `${listNames(keep)} is protected or used in a merge sequence, so nothing was deleted.`);

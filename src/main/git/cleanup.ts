@@ -63,7 +63,7 @@ export const deleteBranches = async (repo: Target, names: string[], keep: string
   const result: CleanupResult = { deleted: [], kept: [] };
   const isCopied = async (branch: Ref) => !!(await copiedInto(repo, branch, keep, await readRefs(repo.path)));
   for (const name of names) {
-    try { await deleteBranch(repo, name, isCopied); result.deleted.push(name); } catch (e) { result.kept.push({ branch: name, message: messageOf(e) }); }
+    try { await deleteBranch(repo, name, { isCopied }); result.deleted.push(name); } catch (e) { result.kept.push({ branch: name, message: messageOf(e) }); }
   }
   return result;
 };

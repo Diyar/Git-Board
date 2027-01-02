@@ -131,16 +131,44 @@ const renameBranch = async (repo: Target, name: string, to: string) => {
   return doneOn('renamed', clean);
 };
 
-/** `isCopied` is asked about a branch whose commits are in no other branch: whether its changes are, so nothing is lost. */
-const deleteBranch = async (repo: Target, name: string, isCopied: (branch: Ref) => Promise<boolean> = async () => false) => {
+/** The copy of a branch that may be deleted on the remote: the one with the same name, as with a push, and never the remote's default branch. */
+const remoteCopy = async (repo: Target, name: string) => {
+  const refs = await readRefs(repo.path);
+  const copy = repo.remote && refs.find((r) => r.ref === `refs/remotes/${repo.remote}/${name}`);
+  return copy && !copy.symref && !refs.some((r) => r.symref === copy.ref) ? copy : null;
+};
+/** Deletes the remote copy of a branch that is about to be deleted here. Refuses when it holds commits that are in no other branch. */
+const deleteRemoteCopy = async (repo: Target, name: string) => {
+  const copy = await remoteCopy(repo, name) ?? fail('NO_UPSTREAM', `“${name}” has no copy on the remote that can be deleted. Nothing was deleted.`);
+  const { stdout } = await git(repo.path, ['for-each-ref', `--contains=${copy.oid}`, '--format=%(refname)', 'refs/heads', 'refs/remotes'], { quiet: true });
+  // The local branch counts: its own commits were already found in another branch.
+  if (!stdout.split('\n').some((ref) => ref && ref !== copy.ref)) fail('UNMERGED', `“${name}” has commits on the remote that are in no other branch. Nothing was deleted. Merge them first.`);
+  try {
+    // The lease makes the remote refuse when someone pushed there since the last fetch.
+    await withHooks(repo, 'push', () => git(repo.path, ['push', `--force-with-lease=refs/heads/${name}:${copy.oid}`, repo.remote!, `:refs/heads/${name}`]));
+  } catch (e) {
+    if (/\(stale info\)|remote ref does not exist/.test(outputOf(e).stderr)) fail('REMOTE_MOVED', `“${name}” has changed on the remote since the last fetch. Nothing was deleted. Fetch, then try again.`);
+    throw e;
+  }
+};
+
+interface DeleteOptions {
+  /** Asked about a branch whose commits are in no other branch: whether its changes are, so nothing is lost. */
+  isCopied?: (branch: Ref) => Promise<boolean>;
+  /** Deletes its copy on the remote too. That goes first, so when it fails the local branch is still there. */
+  onRemote?: boolean;
+}
+const deleteBranch = async (repo: Target, name: string, { isCopied = async () => false, onRemote = false }: DeleteOptions = {}) => {
   const branch = await localBranch(repo, name);
   if (branch.current) fail('CURRENT', `You are on “${name}”. Switch to another branch before deleting it.`);
+  if (branch.worktree) fail('WORKTREE', `“${name}” is open in another worktree (${branch.worktree}).`);
   const { stdout } = await git(repo.path, ['for-each-ref', `--contains=${branch.oid}`, '--format=%(refname)', 'refs/heads', 'refs/remotes'], { quiet: true });
   const ownCopy = (ref: string) => ref === branch.ref || ref === branch.upstreamRef || (repo.remote && ref === `refs/remotes/${repo.remote}/${name}`);
   if (!stdout.split('\n').filter(Boolean).some((ref) => !ownCopy(ref)) && !(await isCopied(branch)))
     fail('UNMERGED', `“${name}” has commits that are in no other branch, so it was not deleted. Merge it first.`);
+  if (onRemote) await deleteRemoteCopy(repo, name);
   await git(repo.path, ['branch', '-D', name]);
-  return { ...doneOn('deleted', name), oid: branch.oid };
+  return { ...doneOn('deleted', name), oid: branch.oid, onRemote };
 };
 
 const HOUR = 60 * 60_000;
@@ -277,4 +305,4 @@ const stashDrop = async (repo: Target, stash: StashId) => {
   return done('dropped');
 };
 
-export { fetch, pull, pullAll, catchUp, push, switchTo, switchToRemote, createBranch, renameBranch, deleteBranch, commit, lastCommit, fixLastCommit, stashSave, stashApply, stashPop, stashDrop, discard, isDiscarded, dropDiscarded, moveBranch };
+export { fetch, pull, pullAll, catchUp, push, switchTo, switchToRemote, createBranch, renameBranch, remoteCopy, deleteBranch, commit, lastCommit, fixLastCommit, stashSave, stashApply, stashPop, stashDrop, discard, isDiscarded, dropDiscarded, moveBranch };

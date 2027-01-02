@@ -324,7 +324,8 @@ export interface Api {
   /** Takes an earlier commit back with a new one, on the current branch. */
   revertCommit: Asking<Repo & { oid: string }, RevertResult>;
   ignoreFile: Action<Repo & { path: string; what: IgnoreWhat }, { status: 'ignored'; line: string }>;
-  deleteBranch: Asking<OnBranch, BranchDone<'deleted'> & { oid: string }>;
+  /** `onRemote` deletes its copy on the remote too. */
+  deleteBranch: Asking<OnBranch & { onRemote?: boolean }, BranchDone<'deleted'> & { oid: string; onRemote: boolean }>;
   /** `parts` holds the chosen blocks of files that are not committed whole, by path. */
   commit: Action<Repo & { paths: string[]; message: string; parts?: Record<string, string[]> }, Status<'committed'>>;
   fixLastCommit: Action<Repo & { oid: string; paths: string[]; message: string; parts?: Record<string, string[]> }, Status<'fixed'>>;
@@ -380,7 +381,9 @@ export type ApiArgs<K extends ApiName> = Api[K]['args'];
 /** What the caller gets in the end: undefined when the user said no. */
 export type ApiValue<K extends ApiName> = Api[K] extends { asks: true } ? Api[K]['value'] | undefined : Api[K]['value'];
 
-export interface Confirm { confirm: { title: string; message: string; action: string } }
+/** A checkbox in a question. When ticked, the action is called again with `name` set to true. */
+export interface ConfirmOption { name: string; label: string; hint: string }
+export interface Confirm { confirm: { title: string; message: string; action: string; option?: ConfirmOption } }
 type Awaitable<T> = T | Promise<T>;
 export type Handlers = {
   [K in ApiName]: (args: ApiArgs<K> & { confirmed?: boolean }) => Awaitable<Api[K]['value'] | (Api[K] extends { asks: true } ? Confirm : never)>

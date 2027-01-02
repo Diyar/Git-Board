@@ -1,4 +1,4 @@
-import { ask, asError, complain, toast, openDialog, h, plural } from './ui.js';
+import { ask, askWithOption, asError, complain, toast, openDialog, h, plural } from './ui.js';
 import type { LeftOut } from './parts.js';
 import type { CommitFile, ActivityEntry, AiInfo, Answer, ApiArgs, ApiName, ApiProblem, ApiValue, Board, BoardConfig, CommitDetail, Confirm, Diff, HistoryFilter, HistoryPage, MarkedCommit, Places, PullAllResult, PullRequests, PullResult, RepoAction, RepoState, Run, Side, Step, StepForecast, Tag } from '../shared/types.js';
 
@@ -123,8 +123,11 @@ export const api = async <K extends ApiName>(name: K, ...[args]: Rest<ApiArgs<K>
   if (!r.ok) throw new ApiError(r.error);
   const question = (r.value as Partial<Confirm> | null | undefined)?.confirm;
   if (!question) return r.value as ApiValue<K>;
-  const yes = await ask({ ...question, danger: /^Delete|^Stop/.test(question.action) });
-  const again = { ...args, confirmed: true } as unknown as ApiArgs<K>;
+  const { option } = question;
+  const asking = { ...question, danger: /^Delete|^Stop/.test(question.action) };
+  const yes = option ? await askWithOption({ ...asking, option }) : await ask(asking);
+  const ticked = option && yes && typeof yes === 'object' && yes.ticked ? { [option.name]: true } : {};
+  const again = { ...args, ...ticked, confirmed: true } as unknown as ApiArgs<K>;
   return yes ? api(name, ...([again] as Rest<ApiArgs<K>>)) : undefined as ApiValue<K>;
 };
 export const loadConfig = async () => { store.config = await api('getConfig'); store.ai = await api('getAi'); };

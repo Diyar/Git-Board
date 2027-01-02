@@ -103,6 +103,7 @@ Git Board is built and used on Windows. The macOS and Linux versions are newer a
 - **Git hooks:** when a check of the repo refuses a commit or push, its whole output stays open to read and copy. Stop ends a commit whose checks take too long.
 - **Ignore a file:** beside a new file under Changes. Adds it, its folder or its file type to `.gitignore`.
 - **Rename a branch, or start one from any commit:** in a branch's `⋯` menu, and on a commit in History. Merge sequences follow the new name; the copy on the remote keeps the old one.
+- **Delete a branch:** in its `⋯` menu. Tick the box to delete its copy on the remote too. That is not offered for protected branches or the remote's default branch, and is refused when the copy has commits that are in no other branch or has changed since the last fetch.
 - **Clean up:** under Branches. Lists local branches whose commits are all in another branch, that were squashed or rebased into a protected branch or one of your merge sequences, or whose remote copy was deleted, and deletes the ones you tick.
 - **Open a commit on its website:** on a commit in History, for GitHub, GitLab, Azure DevOps and Bitbucket.
 - **Open in editor or terminal:** Open beside a changed file, and in a repo's `⋯` menu. VS Code, Grok Build (formerly Cursor) or any program you choose, under Settings, Editor.
@@ -133,7 +134,7 @@ Off until you choose a provider under Settings, AI: Claude, OpenAI, Google Gemin
 
 ## What it never does
 
-Force push, hard reset, throw away changes without keeping them in a stash, start a rebase, delete remote branches, replace a tag on the remote, or delete a branch whose commits are in no other branch. Clean up makes one exception, for a branch whose changes are all in another branch as different commits, as after a squash merge.
+Force push, hard reset, throw away changes without keeping them in a stash, start a rebase, delete a remote branch unless you tick that when deleting its local one, replace a tag on the remote, or delete a branch whose commits are in no other branch. Clean up makes one exception, for a branch whose changes are all in another branch as different commits, as after a squash merge.
 
 ## Settings
 
