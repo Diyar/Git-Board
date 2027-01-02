@@ -43,18 +43,24 @@ test('worktrees: a branch in a folder of its own, never removed with work in it'
   write(place, 'mine', '1'); await assert.rejects(removeWorktree(R, place), code('NOT_CLEAN')); assert.ok(fs.existsSync(path.join(place, 'mine')));
   fs.rmSync(path.join(place, 'mine')); await removeWorktree(R, place); assert.ok(!fs.existsSync(place)); assert.ok(tip(repo, 'dev'));
 });
+/** A server that never answers. `left` waits until nobody is connected any more, because what git started must end with it. */
+const silentServer = async () => {
+  const open = new Set<net.Socket>(); const server = net.createServer((s) => { open.add(s); s.on('error', () => {}); s.on('close', () => open.delete(s)); s.resume(); });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const left = async () => { for (let i = 0; i < 50 && open.size; i++) await new Promise((r) => setTimeout(r, 100)); const still = open.size; for (const s of open) s.destroy(); server.close(); assert.equal(still, 0, 'A program that git started is still connected'); };
+  return { address: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`, left };
+};
 test('a clone that hangs can be stopped and leaves nothing behind', async () => {
-  const silent = net.createServer((s) => { s.on('error', () => {}); }); await new Promise<void>((done) => silent.listen(0, '127.0.0.1', done));
-  const address = `http://127.0.0.1:${(silent.address() as net.AddressInfo).port}/shop.git`; const folder = tempDir('code'); const { ok, refused } = testApi(); const ws = await ok('addWorkspace', { name: 'W' });
+  const silent = await silentServer(); const address = `${silent.address}/shop.git`; const folder = tempDir('code'); const { ok, refused } = testApi(); const ws = await ok('addWorkspace', { name: 'W' });
   const waiting = refused('cloneRepo', { workspaceId: ws.id, address, folder }); let stopped = false;
   for (let i = 0; i < 50 && !stopped; i++) { await new Promise((r) => setTimeout(r, 100)); stopped = await ok('stopClone', { address, folder }); }
-  assert.ok(stopped); assert.equal(await waiting, 'STOPPED'); assert.deepEqual(fs.readdirSync(folder), []); assert.equal(await ok('stopClone', { address, folder }), false); silent.close();
+  assert.ok(stopped); assert.equal(await waiting, 'STOPPED'); assert.deepEqual(fs.readdirSync(folder), []); assert.equal(await ok('stopClone', { address, folder }), false); await silent.left();
 });
 test('a fetch that hangs can be stopped, and the repo goes on working', async () => {
-  const silent = net.createServer((s) => { s.on('error', () => {}); }); await new Promise<void>((done) => silent.listen(0, '127.0.0.1', done)); const repo = makeRepo(); sh(repo, 'remote', 'add', 'origin', `http://127.0.0.1:${(silent.address() as net.AddressInfo).port}/x.git`);
+  const silent = await silentServer(); const repo = makeRepo(); sh(repo, 'remote', 'add', 'origin', `${silent.address}/x.git`);
   const { ok, refused, config } = testApi(); const ws = await ok('addWorkspace', { name: 'W' }); await ok('addRepos', { workspaceId: ws.id, paths: [repo] }); const [repoId] = Object.keys(config.data.repos);
   const waiting = refused('fetch', { repoId }); let stopped = false; for (let i = 0; i < 50 && !stopped; i++) { await new Promise((r) => setTimeout(r, 100)); stopped = await ok('stopAction', { repoId }); }
-  assert.ok(stopped); assert.equal(await waiting, 'STOPPED'); await ok('createBranch', { repoId, name: 'after', from: 'refs/heads/main' }); silent.close();
+  assert.ok(stopped); assert.equal(await waiting, 'STOPPED'); await ok('createBranch', { repoId, name: 'after', from: 'refs/heads/main' }); await silent.left();
 });
 test('a removed worktree also leaves the board', async () => {
   const repo = makeRepo(); sh(repo, 'branch', 'dev'); const { ok, config } = testApi(); const ws = await ok('addWorkspace', { name: 'W' }); await ok('addRepos', { workspaceId: ws.id, paths: [repo] }); const [repoId] = Object.keys(config.data.repos);

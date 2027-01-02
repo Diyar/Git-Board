@@ -45,14 +45,19 @@ const childEnv = () => {
 const NETWORK = new Set(['clone', 'fetch', 'push', 'submodule']);
 interface Running { key: string; child: ChildProcess; stopped: boolean; ended?: () => void }
 const running = new Set<Running>();
+/** Git starts others, such as the one that downloads, and they would go on without it. So the whole family has to end. */
+const endFamily = (child: ChildProcess) => {
+  if (!child.pid) return;
+  if (process.platform === 'win32') { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); return; }
+  // A minus means the group that `detached` made.
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill(); }
+};
 /** Ends what can be stopped in this folder. Says whether there was anything. */
 const stop = (key: string) => {
   const found = [...running].filter((r) => r.key === key);
   for (const r of found) {
     r.stopped = true;
-    // On Windows, git is a small program that starts the real one, so the whole family has to end.
-    if (process.platform === 'win32' && r.child.pid) spawn('taskkill', ['/pid', String(r.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => r.child.kill());
-    else r.child.kill();
+    endFamily(r.child);
     r.ended?.();
   }
   return found.length > 0;
@@ -62,10 +67,11 @@ const stop = (key: string) => {
 const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false, env, timeout = 5 * 60_000, binary = false, onProgress, stopKey = cwd, lock }: GitOptions = {}) =>
   new Promise<GitOutput>((resolve, reject) => {
     const started = Date.now();
+    const stoppable = !!lock || (NETWORK.has(args[0]) && !quiet);
     const child = spawn('git', quiet ? ['--no-optional-locks', ...args] : args,
-      { cwd, env: { ...childEnv(), ...env }, windowsHide: true, timeout });
+      { cwd, env: { ...childEnv(), ...env }, windowsHide: true, timeout, detached: stoppable && process.platform !== 'win32' });
     const entry: Running = { key: stopKey, child, stopped: false };
-    if (lock || (NETWORK.has(args[0]) && !quiet)) running.add(entry);
+    if (stoppable) running.add(entry);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on('data', (d) => out.push(d));
