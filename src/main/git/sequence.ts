@@ -6,7 +6,7 @@ import { readRefs, readRepo, gitDirOf, readOperation } from './read';
 import { fetch, catchUp, moveBranch, runCommit, switchTo, type Target } from './actions';
 import type { Ref, Run, Status, Step, StepPreview, StepResult } from '../../shared/types';
 
-type Progress = (run: Run) => void;
+type Progress = (run: Run) => void | Promise<void>;
 
 const short = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, '');
 const isLocal = (ref: string) => ref.startsWith('refs/heads/');
@@ -71,14 +71,14 @@ const runFrom = async (repo: Target, run: Run, start: number, onProgress: Progre
     if (run.steps[i].off) { run.results[i] = { status: 'skipped' }; continue; }
     run.index = i;
     run.results[i] = { status: 'running' };
-    onProgress(run);
+    await onProgress(run);
     try { run.results[i] = await mergeStep(repo, run.steps[i]); } catch (e) {
       run.results[i] = { status: 'failed' };
       return Object.assign(run, { status: 'stopped', message: messageOf(e) });
     }
     if (run.results[i].status === 'conflict') return Object.assign(run, { status: 'conflict', message: '' });
     if (run.results[i].status !== 'up-to-date') addChanged(run, short(run.steps[i].into));
-    onProgress(run);
+    await onProgress(run);
   }
   return Object.assign(run, { status: 'done', message: '' });
 };
@@ -86,7 +86,7 @@ const runFrom = async (repo: Target, run: Run, start: number, onProgress: Progre
 const run = async (repo: Target, steps: Step[], { skipFetch = false, onProgress = () => {} }: { skipFetch?: boolean; onProgress?: Progress } = {}): Promise<Run> => {
   await checkSteps(repo, steps);
   const state: Run = { status: 'running', steps: steps.map(({ from, into, off }) => ({ from, into, ...(off && { off }) })), index: 0, results: [], changed: [], message: '' };
-  onProgress(state);
+  await onProgress(state);
   if (repo.remote && !skipFetch) {
     try { await fetch(repo); } catch (e) { return Object.assign(state, { status: 'fetch-failed', message: messageOf(e) }); }
   }

@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeRepo } from './helpers';
-import { git, enqueue, onActivity, GitError } from '../src/main/git/run';
+import fs from 'node:fs';
+import path from 'node:path';
+import { code, makeRemoteSetup, makeRepo } from './helpers';
+import { git, enqueue, limitOf, onActivity, GitError } from '../src/main/git/run';
 
 test('git returns stdout', async () => {
   const { stdout } = await git(makeRepo(), ['rev-parse', '--abbrev-ref', 'HEAD']);
@@ -38,4 +40,18 @@ test('enqueue runs actions for one repo one at a time, even after a failure', as
   await assert.rejects(slow);
   await next;
   assert.deepEqual(order, [1, 2]);
+});
+test('talking to a remote may take an hour, a read in the background may not', () => {
+  for (const name of ['push', 'fetch', 'clone', 'submodule']) assert.equal(limitOf(name, false), 60 * 60_000);
+  assert.equal(limitOf('fetch', true), 5 * 60_000);
+  assert.equal(limitOf('status', false), 5 * 60_000);
+});
+test('a command that runs out of time says so, and ends what git started too', async () => {
+  const { repo } = makeRemoteSetup();
+  const [began, ended] = ['began', 'ended'].map((n) => path.join(repo, n));
+  fs.writeFileSync(path.join(repo, '.git', 'hooks', 'pre-push'), '#!/bin/sh\necho > began\nsleep 5\necho > ended\n', { mode: 0o755 });
+  await assert.rejects(git(repo, ['push', 'origin', 'main:other'], { timeout: 2000 }), (e) => code('TIMEOUT')(e) && /longer than 2 seconds/.test((e as Error).message));
+  assert.ok(fs.existsSync(began));
+  await new Promise((r) => setTimeout(r, 5000));
+  assert.ok(!fs.existsSync(ended));
 });

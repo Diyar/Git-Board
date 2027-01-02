@@ -43,7 +43,8 @@ const childEnv = () => {
 
 /** Commands that wait for a remote. Stopping them halfway leaves the repo as it was. Others can only be stopped when they name their `lock`. */
 const NETWORK = new Set(['clone', 'fetch', 'push', 'submodule']);
-interface Running { key: string; child: ChildProcess; stopped: boolean; ended?: () => void }
+/** `over` says why it was ended before it was done. */
+interface Running { key: string; child: ChildProcess; over?: 'STOPPED' | 'TIMEOUT'; ended?: () => void }
 const running = new Set<Running>();
 /** Git starts others, such as the one that downloads, and they would go on without it. So the whole family has to end. */
 const endFamily = (child: ChildProcess) => {
@@ -52,25 +53,32 @@ const endFamily = (child: ChildProcess) => {
   // A minus means the group that `detached` made.
   try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill(); }
 };
+const end = (r: Running, why: Running['over']) => {
+  r.over ??= why;
+  endFamily(r.child);
+  r.ended?.();
+};
 /** Ends what can be stopped in this folder. Says whether there was anything. */
 const stop = (key: string) => {
   const found = [...running].filter((r) => r.key === key);
-  for (const r of found) {
-    r.stopped = true;
-    endFamily(r.child);
-    r.ended?.();
-  }
+  for (const r of found) end(r, 'STOPPED');
   return found.length > 0;
 };
 
+const MINUTE = 60_000;
+/** How long git may take. A big push, a slow connection or a hook that runs tests needs far more than reading does. */
+const limitOf = (command: string, quiet: boolean) => (NETWORK.has(command) && !quiet ? 60 : 5) * MINUTE;
+const asTime = (ms: number) => (ms < MINUTE ? `${ms / 1000} seconds` : `${ms / MINUTE} minutes`);
+
 /** Runs git without a shell. `quiet` marks background reads, which stay out of the activity log. */
-const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false, env, timeout = 5 * 60_000, binary = false, onProgress, stopKey = cwd, lock }: GitOptions = {}) =>
+const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false, env, timeout = limitOf(args[0], quiet), binary = false, onProgress, stopKey = cwd, lock }: GitOptions = {}) =>
   new Promise<GitOutput>((resolve, reject) => {
     const started = Date.now();
     const stoppable = !!lock || (NETWORK.has(args[0]) && !quiet);
     const child = spawn('git', quiet ? ['--no-optional-locks', ...args] : args,
-      { cwd, env: { ...childEnv(), ...env }, windowsHide: true, timeout, detached: stoppable && process.platform !== 'win32' });
-    const entry: Running = { key: stopKey, child, stopped: false };
+      { cwd, env: { ...childEnv(), ...env }, windowsHide: true, detached: stoppable && process.platform !== 'win32' });
+    const entry: Running = { key: stopKey, child };
+    const clock = setTimeout(() => end(entry, 'TIMEOUT'), timeout);
     if (stoppable) running.add(entry);
     const out: Buffer[] = [];
     const err: Buffer[] = [];
@@ -79,18 +87,19 @@ const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false,
     child.stdin.on('error', () => {}); // git may exit before reading all of its input
     child.stdin.end(input ?? '');
     const finish = (exitCode: number | null, spawnError?: NodeJS.ErrnoException) => {
+      clearTimeout(clock);
       running.delete(entry);
       const stdout = Buffer.concat(out).toString(binary ? 'latin1' : 'utf8');
       const stderr = Buffer.concat(err).toString('utf8');
-      const ok = !spawnError && !entry.stopped && okCodes.includes(exitCode);
-      const message = entry.stopped ? 'You stopped this.' : hideSecrets((spawnError?.message ?? (stderr.trim() || stdout.trim())) || `git ${args[0]} did not finish`);
+      const ok = !spawnError && !entry.over && okCodes.includes(exitCode);
+      const message = entry.over === 'STOPPED' ? 'You stopped this.' : entry.over ? `This took longer than ${asTime(timeout)}, so Git Board ended it.` : hideSecrets((spawnError?.message ?? (stderr.trim() || stdout.trim())) || `git ${args[0]} did not finish`);
       if (!quiet) {
         const done = { cwd, command: hideSecrets(['git', ...args].map(quote).join(' ')), ok, ms: Date.now() - started, at: started, message: ok ? '' : message };
         for (const fn of listeners) fn(done);
       }
       if (ok) return resolve({ stdout, stderr, exitCode });
-      const known = NETWORK.has(args[0]) && !entry.stopped && !spawnError ? explainRemote(stderr) : null;
-      const code = known ? known.code : entry.stopped ? 'STOPPED' : spawnError?.code === 'ENOENT' ? 'NO_GIT' : /Unable to create '.*\.lock'/.test(stderr) ? 'LOCKED' : 'GIT';
+      const known = NETWORK.has(args[0]) && !entry.over && !spawnError ? explainRemote(stderr) : null;
+      const code = known ? known.code : entry.over ? entry.over : spawnError?.code === 'ENOENT' ? 'NO_GIT' : /Unable to create '.*\.lock'/.test(stderr) ? 'LOCKED' : 'GIT';
       const text = code === 'LOCKED'
         ? 'Another program is using this repo right now (a lock file is present). Wait for it to finish, then try again.' : known?.message ?? message;
       reject(new GitError(text, { code, exitCode, stdout, stderr }));
@@ -98,15 +107,15 @@ const git = (cwd: string, args: string[], { input, okCodes = [0], quiet = false,
     let done = false;
     child.on('error', (e) => { if (!done) { done = true; finish(null, e); } });
     child.on('close', (c) => { if (!done) { done = true; finish(c); } });
-    // What a hook started can outlive it and keep the output open, so a stopped command doesn't wait for that.
-    const stopped = (c: number | null) => setTimeout(() => {
+    // What a hook started can outlive it and keep the output open, so a command that was ended doesn't wait for that.
+    const ended = (c: number | null) => setTimeout(() => {
       if (done) return;
       done = true;
       child.stdout.destroy();
       child.stderr.destroy();
       finish(c);
     }, 300);
-    child.on('exit', (c) => { if (entry.stopped) stopped(c); });
+    child.on('exit', (c) => { if (entry.over) ended(c); });
     if (lock) entry.ended = () => child.once('exit', () => {
       // Git held this file from the start until it was ended, so one written since then is its own. (Windows gives a file the time of creation of an earlier one with that name.) Beside it goes the index of a commit of some files.
       const folder = path.dirname(lock);
@@ -125,4 +134,4 @@ const enqueue = <T>(key: string, action: () => T | Promise<T>): Promise<T> => {
   return result;
 };
 
-export { git, stop, enqueue, onActivity, GitError, fail, outputOf, messageOf };
+export { git, limitOf, stop, enqueue, onActivity, GitError, fail, outputOf, messageOf };

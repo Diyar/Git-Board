@@ -14,7 +14,7 @@ import { keepSide } from './git/keep-side';
 import { pastOf } from './git/past';
 import { commitHelp } from './git/commit-help';
 import { checkOutRequest } from './git/request-branch';
-import { snapshot, entryFor, loadUndos, problemWith, saveUndos, undo } from './git/undo';
+import { snapshot, entryFor, loadUndos, problemWith, saveUndos, undo, type UndoEntry } from './git/undo';
 import { compare, compareDiff } from './git/compare';
 import { pushPreview } from './git/push-preview';
 import { fileHistory, listFiles } from './git/file-history';
@@ -23,7 +23,7 @@ import { finished, deleteBranches } from './git/cleanup';
 import { myWork } from './git/my-work';
 import { createTag, deleteTag, pushTag, readTags, tagsOnRemote } from './git/tags';
 import { revert } from './git/revert';
-import { clone, cloneKey, cloneSubmodules, withoutLogin } from './git/clone';
+import { clone, cloneKey, cloneSubmodules, folderFor, withoutLogin } from './git/clone';
 import { ignore } from './git/ignore';
 import { continueOperation, abortOperation } from './git/operations';
 import { initRepo, readSetup, setIdentity, setRemote, submodules, updateSubmodules } from './git/setup';
@@ -54,7 +54,7 @@ export interface Dialogs {
   copyText(text: string): void;
   notify(title: string, body: string): void;
 }
-interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates; request?: Request; /** Where to keep what can be undone. Without it, that is forgotten when the app closes. */ undoFile?: string }
+interface Parts { config: Config; emit: Emit; dialogs: Dialogs; onPrefs?: (prefs: Prefs) => void; version?: string; providers: Providers; keys: KeyStore; updates?: Updates; request?: Request; /** Where to keep what can be undone. Without it, that is forgotten when the app closes. */ undoFile?: string; /** Told which repos an action is working in, each time that changes. */ onBusy?: (names: string[]) => void }
 
 const PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
@@ -63,24 +63,40 @@ const UNFINISHED = new Set<Run['status']>(['conflict', 'resolving']);
  * Every action the window may ask for, by name. Returns `call(name, args)`, which never throws:
  * it answers { ok, value } or { ok: false, error }. A value with `confirm` means nothing was done yet.
  */
-const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates, request, undoFile }: Parts) => {
+const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', providers, keys, updates = noUpdates, request, undoFile, onBusy = () => {} }: Parts) => {
   const target = (id: string): Target => { const r = config.repo(id); return { path: r.path, remote: r.remote }; };
-  const busyRepos = new Set<string>();
-  const act = <T>(id: string, action: (repo: Target) => Promise<T>) => enqueue(config.repo(id).path, async () => {
-    const { path: repoPath } = config.repo(id);
-    busyRepos.add(repoPath);
-    try { return await action(target(id)); } finally { busyRepos.delete(repoPath); }
+  /** What is being worked in, by folder, with its name. */
+  const busyRepos = new Map<string, string>();
+  const whileBusy = async <T>(key: string, name: string, work: () => Promise<T>) => {
+    const tell = () => onBusy([...busyRepos.values()]);
+    busyRepos.set(key, name);
+    tell();
+    try { return await work(); } finally { busyRepos.delete(key); tell(); }
+  };
+  const act = <T>(id: string, action: (repo: Target) => Promise<T>) => enqueue(config.repo(id).path, () => {
+    const { path: repoPath, name } = config.repo(id);
+    return whileBusy(repoPath, name, () => action(target(id)));
+  });
+  /** Clones with its submodules. `problem` is why those failed. */
+  const getClone = (address: string, folder: string) => whileBusy(cloneKey(address, folder), folderFor(address) ?? withoutLogin(address), async () => {
+    const place = await clone(address, folder, (text) => emit('cloning', { address, text }));
+    return { place, problem: await cloneSubmodules(place) };
   });
   /** What can be undone per repo, newest last. */
   const undos = loadUndos(undoFile);
   const keepUndos = () => { for (const id of undos.keys()) if (!config.data.repos[id]) undos.delete(id); saveUndos(undoFile, undos); };
-  /** Like `act`, and remembers where the branches were, also when the action fails halfway. */
-  const undoable = <T>(id: string, label: string, action: (repo: Target) => Promise<T>, keepFiles = false) => act(id, async (r) => {
+  /** Like `act`, and remembers where the branches were, also when the action fails halfway. A long action can call `keep` to save that on the way. */
+  const undoable = <T>(id: string, label: string, action: (repo: Target, keep: () => Promise<void>) => Promise<T>, keepFiles = false) => act(id, async (r) => {
     const before = await snapshot(r.path);
-    try { return await action(r); } finally {
+    let kept: UndoEntry | null = null;
+    const keep = async () => {
       const entry = await entryFor(r.path, label, before, keepFiles);
-      if (entry) { undos.set(id, [...(undos.get(id) ?? []), entry].slice(-20)); keepUndos(); }
-    }
+      if (!entry && !kept) return;
+      undos.set(id, [...(undos.get(id) ?? []).filter((e) => e !== kept), ...(entry ? [entry] : [])].slice(-20));
+      kept = entry;
+      keepUndos();
+    };
+    try { return await action(r, keep); } finally { await keep(); }
   });
   /** The newest entry that still fits. When it no longer does, neither do the older ones. */
   const lastUndo = async (id: string) => {
@@ -106,7 +122,19 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
   };
   const unfinished = (id: string) => config.data.runs[id] && UNFINISHED.has(config.data.runs[id].status);
   const activeRun = (id: string) => config.data.runs[id] ?? fail('NO_RUN', 'There is no unfinished sequence in this repo.');
-  const progress = (repoId: string) => (run: Run) => emit('progress', { repoId, run });
+  /** Tells the window how a sequence is going, and saves it after each merge, in case the app is closed before the end. */
+  const progress = (repoId: string, keep: () => Promise<void>, earlier: string[] = []) => {
+    let saved = 0;
+    return async (run: Run) => {
+      const merged = run.results.filter((r) => r.status === 'merged' || r.status === 'fast-forward').length;
+      if (merged > saved) {
+        saved = merged;
+        // Without this the sequence itself still works, so a problem here doesn't end it.
+        try { config.setRun(repoId, { ...structuredClone(run), status: 'running', changed: [...new Set([...earlier, ...run.changed])] }); await keep(); } catch { /* saved at the end */ }
+      }
+      emit('progress', { repoId, run });
+    };
+  };
   /** Keeps a run only while it still needs the user: to resolve, to read, or to push. */
   const keepRun = (id: string, run: Run) => {
     config.setRun(id, run.status === 'done' && !run.changed.length ? null : structuredClone(run));
@@ -182,8 +210,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
     pickFolder: ({ title }) => dialogs.pickFolder(String(title)),
     cloneRepo: async ({ workspaceId, address, folder }) => {
       config.workspace(workspaceId); // before the long wait, not after it
-      const place = await clone(address, folder, (text) => emit('cloning', { address, text }));
-      const problem = await cloneSubmodules(place);
+      const { place, problem } = await getClone(address, folder);
       const repo = await toEntry(place);
       config.addRepo(workspaceId, repo);
       return { name: repo.name, problem };
@@ -205,8 +232,7 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
         if (address && sameAddress(address, shared.address)) { config.addRepo(workspaceId, known); return { name: known.name, problem: null, isNew: false }; }
       }
       const there = await alreadyAt(folder, shared.address);
-      const place = there ?? await clone(shared.address, folder, (text) => emit('cloning', { address: shared.address, text }));
-      const problem = there ? null : await cloneSubmodules(place);
+      const { place, problem } = there ? { place: there, problem: null } : await getClone(shared.address, folder);
       const entry = await toEntry(place);
       const sequences = await fitSequences(place, entry.remote, shared);
       const repo = config.addRepo(workspaceId, { ...entry, name: shared.name, protected: [...new Set([...entry.protected, ...shared.protected])] });
@@ -310,7 +336,8 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       if (state.state !== 'ok') return state;
       forgetPushed(repoId, state.branches);
       const previews = await Promise.all(repo.sequences.map((s) => sequence.preview(repo.path, s.steps)));
-      return { ...state, previews, run: config.data.runs[repoId] ?? null, undo: await showUndo(repoId) };
+      const run = config.data.runs[repoId];
+      return { ...state, previews, run: run && run.status !== 'running' ? run : null, undo: await showUndo(repoId) };
     },
     fileDiff: async ({ repoId, path: file, how }) => { const p = config.repo(repoId).path; return read.fileDiff(p, await findChange(p, file), how); },
     log: ({ repoId, ref, skip, notIn, search }) => read.log(config.repo(repoId).path, ref, { skip, notIn, search }),
@@ -492,10 +519,10 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       blocked();
       const found = protectedIn(repoId, (steps ?? []).filter((s) => !s.off).map((s) => sequence.short(s.into)));
       if (!confirmed && found.length) return confirm('Merge into a protected branch?', `This merges into ${listNames(found)} in ${config.repo(repoId).name}. Nothing is pushed.`, 'Merge');
-      return undoable(repoId, 'Merge', async (r) => {
+      return undoable(repoId, 'Merge', async (r, keep) => {
         blocked();
         const earlier = config.data.runs[repoId]?.changed ?? [];
-        const run = await sequence.run(r, steps, { skipFetch, onProgress: progress(repoId) });
+        const run = await sequence.run(r, steps, { skipFetch, onProgress: progress(repoId, keep, earlier) });
         run.changed = [...new Set([...earlier, ...run.changed])];
         return keepRun(repoId, run);
       });
@@ -509,8 +536,8 @@ const createApi = ({ config, emit, dialogs, onPrefs = () => {}, version = '', pr
       if (run?.remembered) config.setRun(repoId, { ...run, remembered: run.remembered.filter((f) => f !== file) });
       return done;
     }) : confirm('Start this file over?', `The conflict in “${file}” comes back, and the remembered fix is forgotten. Anything you changed in the file since is lost.`, 'Start over'),
-    continueRun: ({ repoId }) => undoable(repoId, 'Merge', async (r) =>
-      keepRun(repoId, await sequence.continueRun(r, structuredClone(activeRun(repoId)), { onProgress: progress(repoId) }))),
+    continueRun: ({ repoId }) => undoable(repoId, 'Merge', async (r, keep) =>
+      keepRun(repoId, await sequence.continueRun(r, structuredClone(activeRun(repoId)), { onProgress: progress(repoId, keep) }))),
     abortRun: ({ repoId }) => act(repoId, async (r) => keepRun(repoId, await sequence.abort(r, structuredClone(activeRun(repoId))))),
     dismissRun: ({ repoId }) => { if (unfinished(repoId)) fail('UNFINISHED', 'Finish or stop the merge first.'); config.setRun(repoId, null); },
     finishMerge: ({ repoId }) => undoable(repoId, 'Merge', sequence.finishMerge),

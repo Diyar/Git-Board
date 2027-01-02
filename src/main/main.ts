@@ -10,6 +10,7 @@ import { onActivity } from './git/run';
 import { createProviders } from './ai/providers';
 import { KeyStore } from './ai/keys';
 import { createUpdates, noUpdates } from './update';
+import { createQuitGuard } from './quit';
 import type { Dialogs } from './api';
 import type { Emit, Prefs } from '../shared/types';
 
@@ -61,6 +62,15 @@ const dialogs: Dialogs = {
 const TITLE_BAR = 48;
 const titleBar = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#e4eaf2' : '#1a2738', height: TITLE_BAR });
 
+const guard = createQuitGuard({
+  quit: () => app.quit(),
+  ask: async (names) => {
+    showWindow();
+    const { response } = await dialog.showMessageBox(win!, { type: 'warning', title, buttons: ['Keep working', 'Quit anyway'], defaultId: 0, cancelId: 0, noLink: true,
+      message: 'Git Board is still working', detail: `It isn’t done yet in ${names.join(', ')}. If you quit now, that may be left half finished.` });
+    return response === 1;
+  },
+});
 /** Closing the window only hides it while there is an icon beside the clock to bring it back. */
 let tray: Tray | null = null;
 let quitting = false;
@@ -117,7 +127,8 @@ const createWindow = () => {
   board.on('close', keepPlace);
   board.on('closed', () => clearTimeout(moved));
   win.on('close', (e) => {
-    if (quitting || !tray) return;
+    if (quitting) return;
+    if (!tray) { if (!guard.mayQuit()) e.preventDefault(); return; }
     e.preventDefault();
     board.hide();
     const told = path.join(app.getPath('userData'), 'tray-explained');
@@ -139,7 +150,8 @@ const createWindow = () => {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_event, args) => { if (!args.includes('--hidden')) showWindow(); });
-  app.on('before-quit', () => { quitting = true; });
+  // Without a window there is nothing to go back to, so then it doesn't ask.
+  app.on('before-quit', (e) => { if (!win || win.isDestroyed() || guard.mayQuit()) quitting = true; else e.preventDefault(); });
   app.on('activate', showWindow); // a click on the Dock icon
   app.setAppUserModelId(identity.id);
   app.whenReady().then(() => {
@@ -165,7 +177,7 @@ else {
     });
     // Automated checks point this at a fake server. A built app ignores it.
     const endpoints = !app.isPackaged && process.env.GIT_BOARD_AI_ENDPOINTS ? JSON.parse(process.env.GIT_BOARD_AI_ENDPOINTS) : {};
-    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys, updates, undoFile: path.join(app.getPath('userData'), 'undo.json') });
+    const call = createApi({ config, emit, dialogs, onPrefs, version: app.getVersion(), providers: createProviders({ endpoints }), keys, updates, onBusy: guard.busy, undoFile: path.join(app.getPath('userData'), 'undo.json') });
     ipcMain.handle('call', (_event, name, args) => call(name, args));
     onActivity((entry) => emit('activity', entry));
     // On a Mac, copy, paste and Quit only have shortcuts when a menu holds them.

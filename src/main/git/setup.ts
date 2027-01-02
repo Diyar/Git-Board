@@ -59,6 +59,6 @@ export const submodules = async (repo: Target): Promise<Submodule[]> => {
 };
 /** Gets every submodule and puts it at the commit this repo asks for. Git refuses where that would overwrite changes. */
 export const updateSubmodules = async (repo: Target) => {
-  await git(repo.path, ['submodule', 'update', '--init', '--recursive'], { timeout: 60 * 60_000 });
+  await git(repo.path, ['submodule', 'update', '--init', '--recursive']);
   return { status: 'updated' as const };
 };

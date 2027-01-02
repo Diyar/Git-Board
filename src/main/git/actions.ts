@@ -150,8 +150,8 @@ export const runCommit = async (repo: Target, args: string[], options: { env?: R
   const head = async () => (await git(repo.path, ['rev-parse', '-q', '--verify', 'HEAD'], { quiet: true, okCodes: [0, 1] })).stdout.trim();
   const before = await head();
   try { await withHooks(repo, 'commit', () => git(repo.path, args, { ...options, timeout: HOUR, lock: `${index}.lock` })); } catch (e) {
-    // Stopped after the commit was made, while a last hook was still running.
-    if (e instanceof GitError && e.code === 'STOPPED' && await head() !== before) return;
+    // Ended after the commit was made, while a last hook was still running.
+    if (e instanceof GitError && ['STOPPED', 'TIMEOUT'].includes(e.code) && await head() !== before) return;
     throw e;
   }
 };

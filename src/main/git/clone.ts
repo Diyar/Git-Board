@@ -25,7 +25,7 @@ export const clone = async (address: string, parent: string, onProgress: (text: 
   const folder = path.join(parent, name);
   const isNew = !fs.existsSync(folder);
   if (!isNew && fs.readdirSync(folder).length) fail('EXISTS', `There is already a folder ${folder}. If it is this repo, use Add repos.`);
-  try { await git(parent, ['clone', '--progress', '--', from, folder], { timeout: 60 * 60_000, stopKey: cloneKey(from, parent), onProgress: (text) => { const now = progressOf(text); if (now) onProgress(now); } }); } catch (e) {
+  try { await git(parent, ['clone', '--progress', '--', from, folder], { stopKey: cloneKey(from, parent), onProgress: (text) => { const now = progressOf(text); if (now) onProgress(now); } }); } catch (e) {
     if (isNew) fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 }); // half a clone, made just now
     throw e;
   }

@@ -74,6 +74,8 @@ const cleanRepo = (id: string, r: RepoFields): RepoConfig => {
     sequences, ...(chosen && { sequence: chosen }),
   };
 };
+/** A sequence that was still going when the app closed. What it merged until then can still be pushed. */
+const reopened = (run: Run): Run => (run.status === 'running' ? { ...run, status: 'stopped', message: 'Git Board was closed before this sequence finished. Run it again to do the rest.' } : run);
 /** Keeps only what the app understands, so a hand-edited or imported file can't break it. */
 const normalize = (raw: Raw): BoardConfig => {
   const repos: Record<string, RepoConfig> = {};
@@ -82,7 +84,7 @@ const normalize = (raw: Raw): BoardConfig => {
     id: isText(w.id) ? w.id : randomUUID(), name: w.name, repoIds: [...new Set(listOf(w.repoIds).filter(isText))].filter((id) => repos[id]),
   }] : []));
   const runs: Record<string, Run> = {};
-  for (const [id, run] of Object.entries(isObject(raw.runs) ? raw.runs : {})) if (repos[id] && isObject(run)) runs[id] = run as unknown as Run; // only this app writes these
+  for (const [id, run] of Object.entries(isObject(raw.runs) ? raw.runs : {})) if (repos[id] && isObject(run)) runs[id] = reopened(run as unknown as Run); // only this app writes these
   return {
     version: 1, workspaces, repos, runs,
     activeWorkspace: workspaces.find((w) => w.id === raw.activeWorkspace)?.id ?? workspaces[0]?.id ?? null,

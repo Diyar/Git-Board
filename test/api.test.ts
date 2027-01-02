@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeRemoteSetup, makeRepo, tempDir, testApi, sh, commit, tip, write } from './helpers';
+import { chainRepo, makeRemoteSetup, makeRepo, tempDir, testApi, sh, commit, tip, write } from './helpers';
 import { Config } from '../src/main/config';
 import type { Events, Step } from '../src/shared/types';
 
@@ -108,4 +108,40 @@ test('choosing a sequence is saved with the repo; an unknown one is ignored', as
   assert.equal(config.repo(ids[0]).sequence, b);
   await ok('chooseSequence', { repoId: ids[0], sequence: 'ghost' });
   assert.equal(config.repo(ids[0]).sequence, undefined);
+});
+test('merges made before the app was closed halfway can still be pushed and undone', async () => {
+  const repo = chainRepo(); const old = tip(repo, 'u2');
+  const [dir, kept] = [tempDir(), tempDir()]; const undoFile = path.join(dir, 'undo.json');
+  const config = new Config(path.join(dir, 's.json'));
+  // What is on disk when the second step begins is what the next start would find.
+  const { ok } = testApi({ config, undoFile, emit: (name, data) => {
+    if (name === 'progress' && (data as Events['progress']).run.results[1]?.status === 'running') fs.cpSync(dir, kept, { recursive: true });
+  } });
+  const ws = await ok('addWorkspace', { name: 'W' }); await ok('addRepos', { workspaceId: ws.id, paths: [repo] });
+  const repoId = config.workspace(ws.id).repoIds[0];
+  await ok('runSequence', { repoId, steps: [...seq, { from: 'refs/heads/dev', into: 'refs/heads/u3' }] });
+  const again = testApi({ config: new Config(path.join(kept, 's.json')), undoFile: path.join(kept, 'undo.json') });
+  const state = await again.ok('readRepo', { repoId });
+  assert.equal(state.run?.status, 'stopped'); assert.match(state.run!.message, /closed/); assert.deepEqual(state.run!.changed, ['u2']);
+  assert.ok(state.state === 'ok'); assert.deepEqual(state.undo?.branches, ['u2']);
+  await again.ok('undo', { repoId, confirmed: true }); assert.equal(tip(repo, 'u2'), old);
+});
+test('a sequence that is still going is not shown as one that stopped', async () => {
+  const repo = chainRepo(); const during: Promise<unknown>[] = []; let repoId = '';
+  const api = testApi({ emit: (name, data) => { if (name === 'progress' && (data as Events['progress']).run.results[1]?.status === 'running') during.push(api.ok('readRepo', { repoId }).then((s) => s.run)); } });
+  const ws = await api.ok('addWorkspace', { name: 'W' }); await api.ok('addRepos', { workspaceId: ws.id, paths: [repo] });
+  repoId = api.config.workspace(ws.id).repoIds[0];
+  await api.ok('runSequence', { repoId, steps: [...seq, { from: 'refs/heads/dev', into: 'refs/heads/u3' }] });
+  assert.equal(during.length, 1); for (const run of await Promise.all(during)) assert.notEqual((run as { status?: string } | null)?.status, 'running');
+  const run = api.config.data.runs[repoId]; assert.equal(run.status, 'done'); assert.deepEqual(run.changed, ['u2', 'u3']);
+});
+test('says which repos it is working in, also while cloning', async () => {
+  const { repo, bare } = makeRemoteSetup(); const told: string[][] = [];
+  const { ok, config } = testApi({ onBusy: (names) => { told.push(names); } });
+  const ws = await ok('addWorkspace', { name: 'W' }); await ok('addRepos', { workspaceId: ws.id, paths: [repo] });
+  await ok('fetch', { repoId: config.workspace(ws.id).repoIds[0] });
+  assert.deepEqual(told, [[path.basename(repo)], []]);
+  told.length = 0;
+  await ok('cloneRepo', { workspaceId: ws.id, address: bare, folder: tempDir() });
+  assert.deepEqual(told, [[path.basename(bare)], []]);
 });
